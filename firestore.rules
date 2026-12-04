@@ -1,0 +1,23 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ログインしている本人（request.auth.uid == userId）のみが、
+    // 自分の家計簿データを読み書きできるように制限します。
+    match /users/{userId} {
+      allow read: if request.auth != null && request.auth.uid == userId;
+      allow create, update: if request.auth != null
+        && request.auth.uid == userId
+        && (!('savings_balance' in request.resource.data) || request.resource.data.savings_balance is number)
+        && (!('invest_cash_balance' in request.resource.data) || request.resource.data.invest_cash_balance is number)
+        && (!('invest_stock_balance' in request.resource.data) || request.resource.data.invest_stock_balance is number)
+        && (!('history' in request.resource.data) || request.resource.data.history is list);
+      allow delete: if request.auth != null && request.auth.uid == userId;
+    }
+
+    // それ以外のすべてのデータへのアクセスを拒否します
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

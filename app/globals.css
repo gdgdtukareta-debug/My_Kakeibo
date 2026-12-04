@@ -24,3 +24,248 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* ========== Finance (3階建て株管理) 用カスタムスタイル ========== */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.card-glass {
+  background: rgba(15, 23, 42, 0.88);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid rgba(51, 65, 85, 0.7);
+}
+
+.card-exit-alert {
+  border-color: rgba(244, 63, 94, 0.85) !important;
+  box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.45), 0 10px 28px rgba(244, 63, 94, 0.16);
+  background: linear-gradient(180deg, rgba(76, 5, 25, 0.35) 0%, rgba(15, 23, 42, 0.9) 55%);
+}
+
+/* 購入検討ライン用バッジ */
+.lb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 9999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.lb-core {
+  background: linear-gradient(135deg, #e11d48 0%, #f97316 100%);
+  color: #fff;
+  box-shadow: 0 0 14px rgba(244, 63, 94, 0.45);
+}
+.lb-probe {
+  background: linear-gradient(135deg, #0d9488 0%, #2dd4bf 100%);
+  color: #042f2e;
+  box-shadow: 0 0 12px rgba(45, 212, 191, 0.35);
+}
+.lb-near {
+  background: rgba(245, 158, 11, 0.15);
+  color: #fcd34d;
+  border-color: rgba(245, 158, 11, 0.55);
+}
+.lb-far {
+  background: rgba(51, 65, 85, 0.6);
+  color: #cbd5e1;
+  border-color: rgba(100, 116, 139, 0.45);
+}
+.lb-none {
+  background: rgba(30, 41, 59, 0.6);
+  color: #94a3b8;
+  border: 1px dashed rgba(100, 116, 139, 0.55);
+}
+
+.hb-watch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border-radius: 9999px;
+  padding: 1px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 18px;
+  white-space: nowrap;
+  background: rgba(132, 204, 22, 0.12);
+  color: #bef264;
+  border: 1px solid rgba(132, 204, 22, 0.45);
+}
+
+/* 3階建て戦略（左端ストライプ・階層バッジ） */
+.floor-card {
+  position: relative;
+  overflow: hidden;
+}
+.floor-stripe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 5px;
+  pointer-events: none;
+}
+.fb {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 9999px;
+  padding: 2px 9px 2px 3px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  white-space: nowrap;
+  border: 1px solid transparent;
+}
+.fb-tag {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 900;
+  line-height: 14px;
+}
+.fb-1f {
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(251, 191, 36, 0.65);
+  color: #fef3c7;
+}
+.fb-1f .fb-tag {
+  background: linear-gradient(135deg, #f59e0b, #fbbf24);
+  color: #0f172a;
+}
+.fb-2f {
+  background: rgba(6, 182, 212, 0.16);
+  border-color: rgba(34, 211, 238, 0.65);
+  color: #cffafe;
+}
+.fb-2f .fb-tag {
+  background: linear-gradient(135deg, #0284c7, #22d3ee);
+  color: #082f49;
+}
+.fb-3f {
+  background: rgba(217, 70, 239, 0.16);
+  border-color: rgba(232, 121, 249, 0.65);
+  color: #fae8ff;
+}
+.fb-3f .fb-tag {
+  background: linear-gradient(135deg, #c026d3, #f472b6);
+  color: #ffffff;
+}
+.fb-unset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 9999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  background: rgba(30, 41, 59, 0.65);
+  border: 1px dashed rgba(148, 163, 184, 0.55);
+  color: #94a3b8;
+}
+
+/* カードの光る枠（ライン到達・接近） */
+.glow-core {
+  border-color: rgba(244, 63, 94, 0.8) !important;
+  box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.45), 0 10px 30px rgba(244, 63, 94, 0.18);
+  background: linear-gradient(180deg, rgba(76, 5, 25, 0.38) 0%, rgba(15, 23, 42, 0.9) 55%);
+}
+.glow-probe {
+  border-color: rgba(45, 212, 191, 0.75) !important;
+  box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.35), 0 10px 30px rgba(45, 212, 191, 0.14);
+  background: linear-gradient(180deg, rgba(4, 47, 46, 0.45) 0%, rgba(15, 23, 42, 0.9) 55%);
+}
+.glow-near {
+  border-color: rgba(245, 158, 11, 0.6) !important;
+}
+
+.dot-probe,
+.dot-core {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  flex-shrink: 0;
+}
+.dot-probe {
+  background: #2dd4bf;
+  box-shadow: 0 0 6px rgba(45, 212, 191, 0.6);
+}
+.dot-core {
+  background: #f43f5e;
+  box-shadow: 0 0 6px rgba(244, 63, 94, 0.6);
+}
+.dot-sm {
+  width: 8px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+/* 直近1年の値動き ＆ 2段階ゾーン横棒ゲージ */
+.zbar {
+  position: relative;
+  padding-top: 24px;
+}
+.zbar-track {
+  position: relative;
+  height: 12px;
+  border-radius: 9999px;
+  background: rgba(30, 41, 59, 0.95);
+  border: 1px solid rgba(71, 85, 105, 0.6);
+}
+.zbar-range {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 9999px;
+  background: linear-gradient(90deg, rgba(100, 116, 139, 0.35), rgba(148, 163, 184, 0.45));
+}
+.zbar-band {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  border-radius: 6px;
+}
+.zbar-band.probe {
+  background: rgba(45, 212, 191, 0.45);
+  border: 1px solid rgba(94, 234, 212, 0.9);
+}
+.zbar-band.core {
+  background: rgba(244, 63, 94, 0.55);
+  border: 1px solid rgba(253, 164, 175, 0.95);
+}
+.zbar-band.marker {
+  background-image: repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.45) 0 2px, transparent 2px 5px);
+}
+.zbar-pin {
+  position: absolute;
+  top: -6px;
+  width: 3px;
+  height: 22px;
+  border-radius: 2px;
+  background: #ffffff;
+  transform: translateX(-50%);
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.85);
+}
+.zbar-pin-label {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  font-size: 10px;
+  font-weight: 800;
+  line-height: 16px;
+  background: #f8fafc;
+  color: #0f172a;
+  padding: 0 6px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
