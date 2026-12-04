@@ -1,15 +1,27 @@
 /**
  * ====================================================================
- * 家計簿アプリ連携用：読み取り専用ブリッジ (ReadOnlyBridge.gs)
+ * 家計簿アプリ連携用：別プロジェクト専用・読み取り専用ブリッジ (ReadOnlyBridge.gs)
  * ====================================================================
- * 既存の Code.gs の一番下にそのまま貼り付けて使えます。
- * スプレッドシートへの書き込み・削除は一切行いません（完全読み取り専用）。
+ * 【大切なお知らせ】
+ * 既存のFinanceアプリのプロジェクト（Code.gs）には絶対に貼らないでください。
+ * 必ず https://script.google.com で「新しいプロジェクト」を作成し、
+ * その中のコードをすべて消して、この中身をそのまま貼り付けてください。
  *
- * 【重要】下の合言葉を必ずご自身だけの好きな文字に書き換えてから保存してください。
+ * ・ブラウザでURLを直接開いても資産や画面は一切表示されません。
+ * ・スプレッドシートへの書き込み・削除は一切行いません（完全読み取り専用）。
+ *
+ * 【重要】下の2つを必ずご自身のものに書き換えてから保存・デプロイしてください。
  * ====================================================================
  */
 
+const TARGET_SPREADSHEET = 'ここにスプレッドシートのURLまたはIDを入れてください';
 const BRIDGE_PASSPHRASE = 'ここに好きな合言葉を入れてください';
+
+function doGet() {
+  return ContentService
+    .createTextOutput('このURLはブラウザから直接開けません。')
+    .setMimeType(ContentService.MimeType.TEXT);
+}
 
 function doPost(e) {
   try {
@@ -34,11 +46,19 @@ function doPost(e) {
       return bridge_jsonResponse({ ok: false, error: '合言葉が一致しません。' });
     }
 
+    const spreadsheetId = bridge_getConfiguredSpreadsheetId();
+    if (!spreadsheetId) {
+      return bridge_jsonResponse({
+        ok: false,
+        error: 'スプレッドシートのURLまたはIDがまだ初期値のままです。TARGET_SPREADSHEET を書き換えてから再デプロイしてください。'
+      });
+    }
+
     const requested = Array.isArray(req.sheets) && req.sheets.length > 0
       ? req.sheets
       : ['held', 'watch', 'recommended'];
 
-    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const ss = SpreadsheetApp.openById(spreadsheetId);
     const result = { ok: true };
 
     if (requested.indexOf('held') !== -1) {
@@ -61,6 +81,29 @@ function doPost(e) {
       error: 'スプレッドシートの読み取り中にエラーが発生しました: ' + (err && err.message ? err.message : String(err))
     });
   }
+}
+
+function bridge_getConfiguredSpreadsheetId() {
+  let raw = '';
+  try {
+    const prop = PropertiesService.getScriptProperties().getProperty('TARGET_SPREADSHEET_ID');
+    if (prop && String(prop).trim()) {
+      raw = String(prop).trim();
+    }
+  } catch (e) {
+    // PropertiesService 読取失敗時は定数を使用
+  }
+  if (!raw) {
+    raw = String(TARGET_SPREADSHEET || '').trim();
+  }
+  if (!raw || raw === 'ここにスプレッドシートのURLまたはIDを入れてください') {
+    return '';
+  }
+  const match = raw.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+  if (match && match[1]) {
+    return match[1];
+  }
+  return raw;
 }
 
 function bridge_getConfiguredPassphrase() {

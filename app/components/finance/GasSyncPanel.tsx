@@ -258,16 +258,16 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
                     </summary>
                     <ol className="mt-2 space-y-1.5 text-[11px] text-slate-400 list-decimal pl-4 leading-relaxed">
                         <li>
-                            このアプリフォルダ内の <code>gas-bridge/ReadOnlyBridge.gs</code> を開いて中身をコピーします。
+                            元のFinanceアプリのGASとは別に、Google Apps Script（<code>https://script.google.com</code>）で「新しいプロジェクト」を作成します（元のアプリ画面は「自分のみ」のままで安全です）。
                         </li>
                         <li>
-                            スプレッドシートの上部メニュー「拡張機能」→「Apps Script」を開き、今あるコードの一番下に貼り付けます。
+                            このアプリ内の <code>gas-bridge/ReadOnlyBridge.gs</code> の中身をすべてコピーし、新しいプロジェクトに貼り付けます。
                         </li>
                         <li>
-                            貼り付けたコードの最初にある「合言葉」を好きな文字に書き換えて保存します。
+                            コード上部の「スプレッドシートのURL（またはID）」と「合言葉」を自分のものに書き換えて保存します。
                         </li>
                         <li>
-                            右上の「デプロイ」→「新しいデプロイ（またはデプロイを管理から新バージョン）」を選び、出てきたURLを上の入力欄に貼れば準備完了です！
+                            右上の「デプロイ」→「新しいデプロイ」→「ウェブアプリ」で、実行するユーザー「自分」、アクセスできるユーザー「全員」にして公開し、出てきた新しいURLと合言葉を上の欄に入力して保存します。
                         </li>
                     </ol>
                 </details>
