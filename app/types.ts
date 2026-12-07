@@ -152,6 +152,7 @@ export type GasSyncConfig = {
     webAppUrl: string;
     passphrase: string;
     lastSyncedAt?: string;
+    lastPushedAt?: string;
 };
 
 export type PortfolioData = {

@@ -14,6 +14,10 @@ type GasSyncPanelProps = {
         mergeMode: SyncMergeMode,
         overrideConfig?: GasSyncConfig
     ) => Promise<{ message: string }>;
+    onPushSheets: (
+        sheets: Array<'held' | 'watch'>,
+        overrideConfig?: GasSyncConfig
+    ) => Promise<{ message: string }>;
 };
 
 export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
@@ -23,6 +27,7 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
     recommendedCount,
     onSaveConfig,
     onSyncSheets,
+    onPushSheets,
 }) => {
     const [webAppUrl, setWebAppUrl] = useState(gasConfig.webAppUrl || '');
     const [passphrase, setPassphrase] = useState(gasConfig.passphrase || '');
@@ -31,6 +36,7 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
     const [saving, setSaving] = useState(false);
     const [syncingLabel, setSyncingLabel] = useState<string | null>(null);
     const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+    const [pushStatusMsg, setPushStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
     const handleSave = async () => {
         setSaving(true);
@@ -80,6 +86,39 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
         }
     };
 
+    const runPush = async (sheets: Array<'held' | 'watch'>, label: string, targetTitle: string) => {
+        if (!webAppUrl.trim() || !passphrase.trim()) {
+            setPushStatusMsg({
+                type: 'err',
+                text: '先に「GASウェブアプリURL」と「合言葉」を入力してください。',
+            });
+            return;
+        }
+        const ok = window.confirm(
+            `家計簿アプリの最新データで、スプレッドシートの「${targetTitle}」（1〜19列目）を丸ごと更新します。\nよろしいですか？（シート4「おすすめ」は変更されません）`
+        );
+        if (!ok) return;
+
+        setSyncingLabel(label);
+        setPushStatusMsg(null);
+        try {
+            const currentCfg: GasSyncConfig = {
+                ...gasConfig,
+                webAppUrl: webAppUrl.trim(),
+                passphrase: passphrase.trim(),
+            };
+            const res = await onPushSheets(sheets, currentCfg);
+            setPushStatusMsg({ type: 'ok', text: res.message });
+        } catch (err) {
+            setPushStatusMsg({
+                type: 'err',
+                text: err instanceof Error ? err.message : 'スプレッドシートへの送信に失敗しました。',
+            });
+        } finally {
+            setSyncingLabel(null);
+        }
+    };
+
     return (
         <div className="flex flex-col gap-4">
             {/* 接続設定 */}
@@ -96,7 +135,7 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
                 </div>
 
                 <p className="text-xs text-slate-300 leading-relaxed">
-                    スプレッドシート（GAS）に追加した「合言葉付きの安全な読み取り窓口」のURLと合言葉を入れておくと、いつでもボタン1回で最新の銘柄データを取り込めます。
+                    スプレッドシート連携用の専用GAS（合言葉付き）のURLと合言葉を入れておくと、ボタン1回で最新の銘柄データを取り込んだり、逆に家計簿アプリの最新状態をスプレッドシートへ送ったりできます。
                 </p>
 
                 <div className="flex flex-col gap-3 text-xs">
@@ -251,6 +290,75 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
                         </button>
                     </div>
                 </div>
+            </div>
+
+            {/* スプレッドシートへ送る（書き戻し） */}
+            <div className="card-glass rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 border-emerald-500/30 shadow-md">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <h3 className="font-bold text-sm text-white flex items-center gap-1.5">
+                        <span>📤</span> スプレッドシートへ最新情報を送る
+                    </h3>
+                    {gasConfig.lastPushedAt && (
+                        <span className="text-[11px] text-slate-400">
+                            最終送信: {new Date(gasConfig.lastPushedAt).toLocaleString('ja-JP')}
+                        </span>
+                    )}
+                </div>
+
+                <p className="text-xs text-slate-300 leading-relaxed">
+                    家計簿アプリで更新した保有株や購入検討リストを、スプレッドシート（シート1・シート2の1〜19列目）へ最新状態で上書き反映します。シート4（おすすめ）は上書きしません。
+                </p>
+
+                {pushStatusMsg && (
+                    <div
+                        className={`rounded-xl p-3 text-xs font-semibold leading-relaxed border ${
+                            pushStatusMsg.type === 'ok'
+                                ? 'bg-emerald-950/40 border-emerald-500/50 text-emerald-200'
+                                : 'bg-rose-950/40 border-rose-500/50 text-rose-200'
+                        }`}
+                    >
+                        {pushStatusMsg.type === 'ok' ? '✅ ' : '⚠️ '}
+                        {pushStatusMsg.text}
+                    </div>
+                )}
+
+                <div className="flex flex-col gap-2.5 text-xs">
+                    <button
+                        type="button"
+                        disabled={syncingLabel !== null}
+                        onClick={() => runPush(['held', 'watch'], 'push-all', 'シート1（保有銘柄）とシート2（購入検討）')}
+                        className="w-full py-3.5 px-4 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold shadow-lg transition disabled:opacity-50 flex items-center justify-center gap-2"
+                    >
+                        <span>
+                            {syncingLabel === 'push-all'
+                                ? '⏳ 送信中…'
+                                : `📤 最新データをまとめて送る（保有 ${heldCount}件 ＋ 検討 ${watchCount}件）`}
+                        </span>
+                    </button>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button
+                            type="button"
+                            disabled={syncingLabel !== null}
+                            onClick={() => runPush(['held'], 'push-held', 'シート1（保有銘柄）')}
+                            className="py-3 px-3 rounded-xl bg-emerald-600/20 hover:bg-emerald-600 text-emerald-200 hover:text-white border border-emerald-500/40 font-bold transition disabled:opacity-50"
+                        >
+                            {syncingLabel === 'push-held'
+                                ? '⏳ 送信中…'
+                                : `📊 シート1（保有 ${heldCount}件）だけ送る`}
+                        </button>
+                        <button
+                            type="button"
+                            disabled={syncingLabel !== null}
+                            onClick={() => runPush(['watch'], 'push-watch', 'シート2（購入検討）')}
+                            className="py-3 px-3 rounded-xl bg-cyan-600/20 hover:bg-cyan-600 text-cyan-200 hover:text-white border border-cyan-500/40 font-bold transition disabled:opacity-50"
+                        >
+                            {syncingLabel === 'push-watch'
+                                ? '⏳ 送信中…'
+                                : `🎯 シート2（検討 ${watchCount}件）だけ送る`}
+                        </button>
+                    </div>
+                </div>
 
                 <details className="text-xs bg-slate-950/60 border border-slate-800 rounded-xl p-3">
                     <summary className="font-semibold text-slate-300 cursor-pointer">
@@ -267,7 +375,7 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
                             コード上部の「スプレッドシートのURL（またはID）」と「合言葉」を自分のものに書き換えて保存します。
                         </li>
                         <li>
-                            右上の「デプロイ」→「新しいデプロイ」→「ウェブアプリ」で、実行するユーザー「自分」、アクセスできるユーザー「全員」にして公開し、出てきた新しいURLと合言葉を上の欄に入力して保存します。
+                            右上の「デプロイ」→「新しいデプロイ（更新時はデプロイを管理から新バージョン）」→「ウェブアプリ」で、実行するユーザー「自分」、アクセスできるユーザー「全員」にして公開し、出てきたURLと合言葉を上の欄に入力して保存します。
                         </li>
                     </ol>
                 </details>

@@ -92,6 +92,10 @@ type FinanceViewProps = {
         mergeMode: SyncMergeMode,
         overrideConfig?: GasSyncConfig
     ) => Promise<{ message: string }>;
+    onPushGas: (
+        sheets: Array<'held' | 'watch'>,
+        overrideConfig?: GasSyncConfig
+    ) => Promise<{ message: string }>;
 };
 
 const LINE_PRIORITY: Record<string, number> = {
@@ -122,6 +126,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     onTradeNew,
     onRecordDividend,
     onSyncGas,
+    onPushGas,
 }) => {
     const [activeTab, setActiveTab] = useState<FinanceTab>('held');
     const [heldFilter, setHeldFilter] = useState<HeldFilter>('all');
@@ -1475,6 +1480,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                         await onUpdatePortfolio({ ...portfolio, gasConfig: cfg });
                     }}
                     onSyncSheets={onSyncGas}
+                    onPushSheets={onPushGas}
                 />
             )}
 

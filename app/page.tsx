@@ -2187,6 +2187,7 @@ export default function Home() {
                 webAppUrl: cfg.webAppUrl,
                 passphrase: cfg.passphrase,
                 lastSyncedAt: data.syncedAt,
+                lastPushedAt: cfg.lastPushedAt || portfolio.gasConfig?.lastPushedAt,
             },
         };
 
@@ -2200,6 +2201,53 @@ export default function Home() {
 
         return {
             message: `取り込みが完了しました（${parts.join(' ／ ')}）。最新株価を自動で読み込みます！`,
+        };
+    };
+
+    const handlePushGas = async (
+        sheets: Array<'held' | 'watch'>,
+        overrideConfig?: GasSyncConfig
+    ): Promise<{ message: string }> => {
+        if (!user) throw new Error('ログインが必要です');
+        const cfg = overrideConfig || portfolio.gasConfig;
+        if (!cfg?.webAppUrl || !cfg?.passphrase) {
+            throw new Error('GASのURLと合言葉を設定してください');
+        }
+
+        const res = await fetch('/api/gas-sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                action: 'write',
+                webAppUrl: cfg.webAppUrl,
+                passphrase: cfg.passphrase,
+                sheets,
+                heldStocks: sheets.includes('held') ? portfolio.heldStocks || [] : undefined,
+                watchStocks: sheets.includes('watch') ? portfolio.watchStocks || [] : undefined,
+            }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+            throw new Error(data.error || 'スプレッドシートへの書き込みに失敗しました');
+        }
+
+        const nextPortfolio: PortfolioData = {
+            ...portfolio,
+            gasConfig: {
+                webAppUrl: cfg.webAppUrl,
+                passphrase: cfg.passphrase,
+                lastSyncedAt: cfg.lastSyncedAt || portfolio.gasConfig?.lastSyncedAt,
+                lastPushedAt: data.pushedAt,
+            },
+        };
+        await handleUpdatePortfolio(nextPortfolio);
+
+        const parts: string[] = [];
+        if (sheets.includes('held')) parts.push(`保有 ${data.written?.held ?? (portfolio.heldStocks || []).length}件`);
+        if (sheets.includes('watch')) parts.push(`検討 ${data.written?.watch ?? (portfolio.watchStocks || []).length}件`);
+
+        return {
+            message: `スプレッドシートへ最新データを送信しました（${parts.join(' ／ ')}）！`,
         };
     };
 
@@ -2765,6 +2813,7 @@ export default function Home() {
                         onTradeNew={handleTradeNew}
                         onRecordDividend={handleRecordDividend}
                         onSyncGas={handleSyncGas}
+                        onPushGas={handlePushGas}
                     />
                 ) : activeView === 'assets' ? (
                     <div className="space-y-5 animate-fade-in-up">

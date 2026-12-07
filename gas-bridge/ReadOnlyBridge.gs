@@ -1,6 +1,6 @@
 /**
  * ====================================================================
- * 家計簿アプリ連携用：別プロジェクト専用・読み取り専用ブリッジ (ReadOnlyBridge.gs)
+ * 家計簿アプリ連携用：別プロジェクト専用・双方向ブリッジ (ReadOnlyBridge.gs)
  * ====================================================================
  * 【大切なお知らせ】
  * 既存のFinanceアプリのプロジェクト（Code.gs）には絶対に貼らないでください。
@@ -8,7 +8,8 @@
  * その中のコードをすべて消して、この中身をそのまま貼り付けてください。
  *
  * ・ブラウザでURLを直接開いても資産や画面は一切表示されません。
- * ・スプレッドシートへの書き込み・削除は一切行いません（完全読み取り専用）。
+ * ・合言葉が一致したときだけ、シート1・2・4の読み取り、または
+ *   シート1・2（1〜19列目）の更新を行います。シート4は書き込みません。
  *
  * 【重要】下の2つを必ずご自身のものに書き換えてから保存・デプロイしてください。
  * ====================================================================
@@ -37,7 +38,7 @@ function doPost(e) {
     if (!configuredPass || configuredPass === 'ここに好きな合言葉を入れてください') {
       return bridge_jsonResponse({
         ok: false,
-        error: 'GAS側の合言葉がまだ初期値のままです。ReadOnlyBridge.gs の BRIDGE_PASSPHRASE を好きな文字に書き換えてから再デプロイしてください。'
+        error: 'GAS側の合言葉がまだ初期値のままです。BRIDGE_PASSPHRASE を好きな文字に書き換えてから再デプロイしてください。'
       });
     }
 
@@ -54,12 +55,41 @@ function doPost(e) {
       });
     }
 
+    const ss = SpreadsheetApp.openById(spreadsheetId);
+    const action = req && req.action === 'write' ? 'write' : 'read';
+
+    if (action === 'write') {
+      const sheetsData = req && req.sheetsData && typeof req.sheetsData === 'object' ? req.sheetsData : {};
+      const written = {};
+
+      if (Array.isArray(sheetsData.held)) {
+        const heldSheet = ss.getSheets()[0];
+        if (!heldSheet) {
+          return bridge_jsonResponse({ ok: false, error: 'シート1（保有銘柄）が見つかりませんでした。' });
+        }
+        written.held = bridge_writeSheetRows(heldSheet, sheetsData.held);
+      }
+
+      if (Array.isArray(sheetsData.watch)) {
+        const watchSheet = ss.getSheetByName('シート2');
+        if (!watchSheet) {
+          return bridge_jsonResponse({ ok: false, error: '「シート2」（購入検討）が見つかりませんでした。' });
+        }
+        written.watch = bridge_writeSheetRows(watchSheet, sheetsData.watch);
+      }
+
+      return bridge_jsonResponse({
+        ok: true,
+        action: 'write',
+        written: written
+      });
+    }
+
     const requested = Array.isArray(req.sheets) && req.sheets.length > 0
       ? req.sheets
       : ['held', 'watch', 'recommended'];
 
-    const ss = SpreadsheetApp.openById(spreadsheetId);
-    const result = { ok: true };
+    const result = { ok: true, action: 'read' };
 
     if (requested.indexOf('held') !== -1) {
       const heldSheet = ss.getSheets()[0];
@@ -78,7 +108,7 @@ function doPost(e) {
   } catch (err) {
     return bridge_jsonResponse({
       ok: false,
-      error: 'スプレッドシートの読み取り中にエラーが発生しました: ' + (err && err.message ? err.message : String(err))
+      error: 'スプレッドシートの処理中にエラーが発生しました: ' + (err && err.message ? err.message : String(err))
     });
   }
 }
@@ -156,6 +186,55 @@ function bridge_readSheetRows(sheet) {
   }
 
   return rows;
+}
+
+function bridge_writeSheetRows(sheet, rows) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow >= 2) {
+    sheet.getRange(2, 1, lastRow - 1, 19).clearContent();
+  }
+  if (!Array.isArray(rows) || rows.length === 0) {
+    return 0;
+  }
+
+  const values = [];
+  for (let i = 0; i < rows.length; i++) {
+    const item = rows[i] || {};
+    values.push([
+      bridge_safeSheetText(item.type),
+      bridge_safeSheetText(item.symbol),
+      bridge_safeSheetText(item.name),
+      bridge_safeSheetText(item.account),
+      bridge_toNumberOrZero(item.shares),
+      bridge_safeSheetText(item.sharesUnit || '株'),
+      bridge_toNumberOrZero(item.avgPrice),
+      bridge_safeSheetText(item.priceUnit),
+      bridge_toNumberOrZero(item.dividend),
+      item.isTarget === true || item.isTarget === '○' ? '○' : '',
+      bridge_safeSheetText(item.memo),
+      bridge_toOptionalPositive(item.probeLow) || '',
+      bridge_toOptionalPositive(item.probeHigh) || '',
+      bridge_toOptionalPositive(item.coreLow) || '',
+      bridge_toOptionalPositive(item.coreHigh) || '',
+      bridge_safeSheetText(item.strategyFloors),
+      bridge_safeSheetText(item.sector),
+      bridge_safeSheetText(item.purchaseDate),
+      bridge_toOptionalPositive(item.exitPrice) || ''
+    ]);
+  }
+
+  sheet.getRange(2, 1, values.length, 19).setValues(values);
+  return values.length;
+}
+
+function bridge_safeSheetText(val) {
+  if (val === null || val === undefined) return '';
+  const str = String(val).trim();
+  if (!str) return '';
+  if (/^[=+\-@\t\r]/.test(str)) {
+    return "'" + str;
+  }
+  return str;
 }
 
 function bridge_cleanText(val) {
