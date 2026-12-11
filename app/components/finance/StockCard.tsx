@@ -837,7 +837,7 @@ export const StockCard: React.FC<StockCardProps> = ({
                                         : 'bg-slate-800 text-slate-400 border-slate-700 hover:text-white'
                                 }`}
                             >
-                                {s.isTarget ? '🎯 ライン表示: ON' : '⚪ ライン表示: OFF'}
+                                {s.isTarget ? '🎯 買い増し対象: ON' : '⚪ 買い増し対象: OFF'}
                             </button>
                         )}
                     </>

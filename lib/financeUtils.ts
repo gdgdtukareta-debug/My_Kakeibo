@@ -1,6 +1,7 @@
-import {
+import type {
     EnrichedStock,
     LineStatus,
+    MarketFilter,
     MarketQuote,
     NisaSettings,
     StockItem,
@@ -582,4 +583,90 @@ export function generateStockId(symbol: string, sheetTarget: string): string {
     const clean = canonicalSymbolKey(symbol) || 'STOCK';
     const rand = Math.random().toString(36).slice(2, 7);
     return `${sheetTarget}_${clean}_${Date.now()}_${rand}`;
+}
+
+// --- R2: ライン到達・バッジ集計 ---
+
+export function isLineHitStatus(lineStatus: LineStatus): boolean {
+    return lineStatus === 'core_in' || lineStatus === 'probe_in';
+}
+
+export function countHeldTargetLineHits(stocks: EnrichedStock[]): number {
+    return stocks.filter((s) => s.isTarget && isLineHitStatus(s.lineStatus)).length;
+}
+
+export function countWatchLineHits(stocks: EnrichedStock[]): number {
+    return stocks.filter((s) => isLineHitStatus(s.lineStatus)).length;
+}
+
+export function calcFinanceNavBadgeCount(
+    heldStocks: EnrichedStock[],
+    watchStocks: EnrichedStock[]
+): number {
+    return countHeldTargetLineHits(heldStocks) + countWatchLineHits(watchStocks);
+}
+
+// --- R3: 保有株アラート判定・優先順位ソート・表示分割 ---
+
+export function hasHeldSellOrReviewAlert(
+    stock: Pick<EnrichedStock, 'isBelowExitPrice' | 'strategyFloors' | 'isPlus20FromAvg' | 'isOver3Years'>
+): boolean {
+    if (stock.isBelowExitPrice) return true;
+    const is2F = stock.strategyFloors.includes('2F');
+    return Boolean(is2F && (stock.isPlus20FromAvg || stock.isOver3Years));
+}
+
+export function getHeldActionPriority(stock: EnrichedStock): number {
+    if (stock.isBelowExitPrice) return 0; // 🚨 撤退金額到達（isTarget問わず最優先）
+    const is2F = stock.strategyFloors.includes('2F');
+    if (is2F && stock.isPlus20FromAvg) return 1; // 🔔 2階 +20%出口（isTarget問わず）
+    if (is2F && stock.isOver3Years) return 2; // ⏳ 2階 3年以上見直し（isTarget問わず）
+    if (!stock.isTarget) return 7; // ⚪ アラートなしの買い増し対象外はすべて最下部
+    if (stock.lineStatus === 'core_in') return 3; // 🔥 本命ライン到達（isTarget === true のみ）
+    if (stock.lineStatus === 'probe_in') return 4; // ✅ 打診買いライン到達（isTarget === true のみ）
+    if (stock.lineStatus === 'core_near' || stock.lineStatus === 'probe_near') return 5; // 👀 接近（isTarget === true のみ）
+    return 6; // その他の買い増し対象（far / no_zone / unknown）
+}
+
+export function sortHeldStocks(stocks: EnrichedStock[]): EnrichedStock[] {
+    return [...stocks].sort((a, b) => {
+        const pa = getHeldActionPriority(a);
+        const pb = getHeldActionPriority(b);
+        if (pa !== pb) return pa - pb;
+        return String(a.symbol).localeCompare(String(b.symbol), 'ja', { numeric: true });
+    });
+}
+
+export function splitHeldStocksForDisplay(sortedStocks: EnrichedStock[]): {
+    primaryHeld: EnrichedStock[];
+    nonTargetHeld: EnrichedStock[];
+} {
+    const primaryHeld: EnrichedStock[] = [];
+    const nonTargetHeld: EnrichedStock[] = [];
+    for (const s of sortedStocks) {
+        if (!s.isTarget && !hasHeldSellOrReviewAlert(s)) {
+            nonTargetHeld.push(s);
+        } else {
+            primaryHeld.push(s);
+        }
+    }
+    return { primaryHeld, nonTargetHeld };
+}
+
+// --- R4: 国内株・国外株の判定と絞り込み ---
+
+export function isForeignStock(stock: Pick<StockItem, 'isUS' | 'currency' | 'type'>): boolean {
+    if (stock.isUS) return true;
+    if (stock.currency === 'USD') return true;
+    const typeStr = String(stock.type || '').trim();
+    return /米国|外国|国外|海外/.test(typeStr);
+}
+
+export function matchesMarketFilter(
+    stock: Pick<StockItem, 'isUS' | 'currency' | 'type'>,
+    filter: MarketFilter
+): boolean {
+    if (filter === 'all') return true;
+    const foreign = isForeignStock(stock);
+    return filter === 'foreign' ? foreign : !foreign;
 }

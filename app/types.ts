@@ -81,6 +81,8 @@ export type LineStatus =
 
 export type StockSheetTarget = 'held' | 'watch' | 'recommended';
 
+export type MarketFilter = 'all' | 'jp' | 'foreign';
+
 export type StockItem = {
     id: string;
     sheetTarget: StockSheetTarget;

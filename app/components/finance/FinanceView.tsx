@@ -3,6 +3,7 @@ import {
     DividendSettings,
     EnrichedStock,
     GasSyncConfig,
+    MarketFilter,
     MarketQuote,
     PortfolioData,
     StockItem,
@@ -14,15 +15,20 @@ import {
     SECTOR_OPTIONS,
     buildEnrichedStock,
     canonicalSymbolKey,
+    countHeldTargetLineHits,
+    countWatchLineHits,
     formatJpy,
     formatNativePrice,
     generateStockId,
+    matchesMarketFilter,
     normalizeSymbolInput,
     normalizeZoneRange,
     parseOptionalNumber,
     parseOptionalPrice,
     parseStrategyFloors,
     roundNum,
+    sortHeldStocks,
+    splitHeldStocksForDisplay,
 } from '@/lib/financeUtils';
 import { BalanceBoard, FloorFilterValue } from './BalanceBoard';
 import { FloorSelector } from './FloorSelector';
@@ -131,8 +137,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     const [activeTab, setActiveTab] = useState<FinanceTab>('held');
     const [heldFilter, setHeldFilter] = useState<HeldFilter>('all');
     const [heldFloorFilter, setHeldFloorFilter] = useState<FloorFilterValue>('all');
+    const [heldMarketFilter, setHeldMarketFilter] = useState<MarketFilter>('all');
     const [watchFilter, setWatchFilter] = useState<WatchFilter>('all');
     const [watchFloorFilter, setWatchFloorFilter] = useState<FloorFilterValue>('all');
+    const [watchMarketFilter, setWatchMarketFilter] = useState<MarketFilter>('all');
     const [watchSort, setWatchSort] = useState<WatchSort>('near');
     const [toastMsg, setToastMsg] = useState<string>('');
 
@@ -193,25 +201,10 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         [marketQuotes, rate]
     );
 
-    const enrichedHeld = useMemo(() => {
-        const list = enrichList(portfolio.heldStocks || []);
-        const actionPriority = (st: EnrichedStock) => {
-            if (st.isBelowExitPrice) return 0;
-            const is2F = st.strategyFloors.includes('2F');
-            if (is2F && st.isPlus20FromAvg) return 1;
-            if (is2F && st.isOver3Years) return 2;
-            if (st.lineStatus === 'core_in') return 3;
-            if (st.lineStatus === 'probe_in') return 4;
-            if (st.lineStatus === 'core_near' || st.lineStatus === 'probe_near') return 5;
-            return 6;
-        };
-        return [...list].sort((a, b) => {
-            const pa = actionPriority(a);
-            const pb = actionPriority(b);
-            if (pa !== pb) return pa - pb;
-            return String(a.symbol).localeCompare(String(b.symbol), 'ja', { numeric: true });
-        });
-    }, [portfolio.heldStocks, enrichList]);
+    const enrichedHeld = useMemo(
+        () => sortHeldStocks(enrichList(portfolio.heldStocks || [])),
+        [portfolio.heldStocks, enrichList]
+    );
 
     const enrichedWatch = useMemo(
         () => enrichList(portfolio.watchStocks || []),
@@ -221,6 +214,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         () => enrichList(portfolio.recommendedStocks || []),
         [portfolio.recommendedStocks, enrichList]
     );
+
+    const heldHitCount = useMemo(() => countHeldTargetLineHits(enrichedHeld), [enrichedHeld]);
+    const watchHitCount = useMemo(() => countWatchLineHits(enrichedWatch), [enrichedWatch]);
 
     const totals = useMemo(() => {
         const valuation = enrichedHeld.reduce((sum, s) => sum + s.valuationJpy, 0);
@@ -249,9 +245,16 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 (heldFloorFilter === 'unset' && s.strategyFloors.length === 0) ||
                 (heldFloorFilter !== 'unset' && s.strategyFloors.includes(heldFloorFilter));
 
-            return matchCat && matchFloor;
+            const matchMarket = matchesMarketFilter(s, heldMarketFilter);
+
+            return matchCat && matchFloor && matchMarket;
         });
-    }, [enrichedHeld, heldFilter, heldFloorFilter]);
+    }, [enrichedHeld, heldFilter, heldFloorFilter, heldMarketFilter]);
+
+    const { primaryHeld, nonTargetHeld } = useMemo(
+        () => splitHeldStocksForDisplay(filteredHeld),
+        [filteredHeld]
+    );
 
     const watchSummary = useMemo(() => {
         return {
@@ -273,7 +276,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 watchFloorFilter === 'all' ||
                 (watchFloorFilter === 'unset' && s.strategyFloors.length === 0) ||
                 (watchFloorFilter !== 'unset' && s.strategyFloors.includes(watchFloorFilter));
-            return matchCat && matchFloor;
+            const matchMarket = matchesMarketFilter(s, watchMarketFilter);
+            return matchCat && matchFloor && matchMarket;
         });
 
         const codeCmp = (a: EnrichedStock, b: EnrichedStock) =>
@@ -293,7 +297,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             return codeCmp(a, b);
         });
         return arr;
-    }, [enrichedWatch, watchFilter, watchFloorFilter, watchSort]);
+    }, [enrichedWatch, watchFilter, watchFloorFilter, watchMarketFilter, watchSort]);
 
     // 銘柄操作ハンドラ
     const updateListItem = async (
@@ -366,7 +370,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
     const handleToggleTarget = async (stockId: string, nextVal: boolean) => {
         await updateListItem('held', stockId, (item) => ({ ...item, isTarget: nextVal }));
-        showToast(nextVal ? '🎯 目標ライン表示をONにしました' : '⚪ 目標ライン表示をOFFにしました');
+        showToast(nextVal ? '🎯 買い増し対象をONにしました' : '⚪ 買い増し対象をOFFにしました');
     };
 
     const handleDelete = async (stockId: string, sheetTarget: StockSheetTarget) => {
@@ -552,13 +556,56 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         }
     };
 
-    const watchHitCount = watchSummary.coreIn + watchSummary.probeIn;
     const addIsUS = addMarket === 'US';
     const addUnitLabel = addIsUS ? 'USD・$' : '円';
     const addDivNum = parseOptionalNumber(addDiv) ?? 0;
     const addLookupPrice = lookupResult?.found ? lookupResult.currentPrice : 0;
     const addPEff = parseOptionalPrice(addPh) ?? parseOptionalPrice(addPl);
     const addCEff = parseOptionalPrice(addCh) ?? parseOptionalPrice(addCl);
+    const hasActiveHeldFilters =
+        heldFilter !== 'all' || heldFloorFilter !== 'all' || heldMarketFilter !== 'all';
+    const hasActiveWatchFilters =
+        watchFilter !== 'all' || watchFloorFilter !== 'all' || watchMarketFilter !== 'all';
+
+    const resetHeldFilters = () => {
+        setHeldFilter('all');
+        setHeldFloorFilter('all');
+        setHeldMarketFilter('all');
+    };
+
+    const resetWatchFilters = () => {
+        setWatchFilter('all');
+        setWatchFloorFilter('all');
+        setWatchMarketFilter('all');
+    };
+
+    const renderHeldCard = (s: EnrichedStock) => (
+        <StockCard
+            key={s.id}
+            stock={s}
+            onSaveEdit={handleSaveEdit}
+            onQuickSaveFloors={handleQuickSaveFloors}
+            onSaveMemo={handleSaveMemo}
+            onToggleTarget={handleToggleTarget}
+            onDelete={handleDelete}
+            onOpenBuyModal={(target, stockId) =>
+                setTradeModal({
+                    open: true,
+                    mode: 'existing',
+                    selectedKey: `${target}:${stockId}`,
+                })
+            }
+            onOpenSellModal={(stockId, presetShares) =>
+                setTradeModal({
+                    open: true,
+                    mode: 'sell',
+                    selectedKey: `held:${stockId}`,
+                    presetShares,
+                })
+            }
+            onPromote1F={handlePromote1F}
+        />
+    );
 
     return (
         <div className="bg-[#0b0f19] text-slate-100 rounded-3xl p-3 sm:p-5 flex flex-col gap-4 shadow-xl border border-slate-800/90">
@@ -709,7 +756,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 <button
                     type="button"
                     onClick={() => setActiveTab('held')}
-                    className={`py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 ${
+                    className={`relative py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 ${
                         activeTab === 'held'
                             ? 'bg-indigo-600 text-white shadow'
                             : 'text-slate-400 hover:text-slate-200'
@@ -717,6 +764,11 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 >
                     <span>📈</span>
                     <span className="truncate">保有株 ({enrichedHeld.length})</span>
+                    {heldHitCount > 0 && (
+                        <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-black">
+                            {heldHitCount}
+                        </span>
+                    )}
                 </button>
                 <button
                     type="button"
@@ -781,7 +833,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                                     { id: 'line', label: '🎯 ライン内・接近' },
                                     { id: 'exit', label: '🚨 撤退金額到達' },
                                     { id: 'floor2', label: '🔔 2階出口・3年見直し' },
-                                    { id: 'off', label: 'ライン表示OFF' },
+                                    { id: 'off', label: '⚪ 買い増し対象OFF' },
                                 ] as Array<{ id: HeldFilter; label: string }>
                             ).map((f) => (
                                 <button
@@ -825,9 +877,46 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                                     </button>
                                 ))}
                             </div>
-                            <span className="text-[11px] text-slate-400 tabular-nums">
-                                {filteredHeld.length}件を表示
-                            </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/60">
+                            <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                                <span className="text-[11px] text-slate-400 font-semibold mr-0.5">🌐 区分:</span>
+                                {(
+                                    [
+                                        { id: 'all', label: 'すべて' },
+                                        { id: 'jp', label: '🇯🇵 国内株' },
+                                        { id: 'foreign', label: '🌎 国外株（米国株）' },
+                                    ] as Array<{ id: MarketFilter; label: string }>
+                                ).map((m) => (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => setHeldMarketFilter(m.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-xs transition ${
+                                            heldMarketFilter === m.id
+                                                ? 'bg-indigo-600 text-white font-semibold'
+                                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                        }`}
+                                    >
+                                        {m.label}
+                                    </button>
+                                ))}
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <span className="text-[11px] text-slate-400 tabular-nums">
+                                    {filteredHeld.length}件を表示
+                                </span>
+                                {hasActiveHeldFilters && (
+                                    <button
+                                        type="button"
+                                        onClick={resetHeldFilters}
+                                        className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition"
+                                    >
+                                        絞り込みを解除
+                                    </button>
+                                )}
+                            </div>
                         </div>
                     </div>
 
@@ -851,10 +940,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                             <br />
                             <button
                                 type="button"
-                                onClick={() => {
-                                    setHeldFilter('all');
-                                    setHeldFloorFilter('all');
-                                }}
+                                onClick={resetHeldFilters}
                                 className="mt-2 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold"
                             >
                                 絞り込みを解除
@@ -862,33 +948,23 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                         </div>
                     ) : (
                         <div className="flex flex-col gap-3">
-                            {filteredHeld.map((s) => (
-                                <StockCard
-                                    key={s.id}
-                                    stock={s}
-                                    onSaveEdit={handleSaveEdit}
-                                    onQuickSaveFloors={handleQuickSaveFloors}
-                                    onSaveMemo={handleSaveMemo}
-                                    onToggleTarget={handleToggleTarget}
-                                    onDelete={handleDelete}
-                                    onOpenBuyModal={(target, stockId) =>
-                                        setTradeModal({
-                                            open: true,
-                                            mode: 'existing',
-                                            selectedKey: `${target}:${stockId}`,
-                                        })
-                                    }
-                                    onOpenSellModal={(stockId, presetShares) =>
-                                        setTradeModal({
-                                            open: true,
-                                            mode: 'sell',
-                                            selectedKey: `held:${stockId}`,
-                                            presetShares,
-                                        })
-                                    }
-                                    onPromote1F={handlePromote1F}
-                                />
-                            ))}
+                            {primaryHeld.map(renderHeldCard)}
+
+                            {nonTargetHeld.length > 0 && (
+                                <div className="border-t border-dashed border-slate-700/80 pt-4 mt-1 flex flex-col gap-3">
+                                    <div className="rounded-xl bg-slate-900/70 border border-slate-800 px-3.5 py-2.5">
+                                        <div className="text-xs font-bold text-slate-200">
+                                            ⚪ 買い増し対象外の保有株（{nonTargetHeld.length}銘柄）
+                                        </div>
+                                        <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                                            買い増し対象がOFFの銘柄です（撤退目安や2階の見直しサインが出た場合は自動で上部に移動します）
+                                        </p>
+                                    </div>
+                                    <div className="flex flex-col gap-3 opacity-90">
+                                        {nonTargetHeld.map(renderHeldCard)}
+                                    </div>
+                                </div>
+                            )}
                         </div>
                     )}
                 </section>
@@ -1362,15 +1438,66 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                                     </button>
                                 ))}
                             </div>
-                            <span className="text-[11px] text-slate-500">{filteredWatch.length}件を表示</span>
+                        </div>
+
+                        <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-slate-800/60">
+                            <div className="flex items-center gap-1.5 flex-wrap text-xs">
+                                <span className="text-[11px] text-slate-400 font-semibold mr-0.5">🌐 区分:</span>
+                                {(
+                                    [
+                                        { id: 'all', label: 'すべて' },
+                                        { id: 'jp', label: '🇯🇵 国内株' },
+                                        { id: 'foreign', label: '🌎 国外株（米国株）' },
+                                    ] as Array<{ id: MarketFilter; label: string }>
+                                ).map((m) => (
+                                    <button
+                                        key={m.id}
+                                        type="button"
+                                        onClick={() => setWatchMarketFilter(m.id)}
+                                        className={`px-2.5 py-1 rounded-lg text-xs transition ${
+                                            watchMarketFilter === m.id
+                                                ? 'bg-teal-500 text-slate-950 font-bold'
+                                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                                        }`}
+                                    >
+                                        {m.label}
+                                    </button>
+                                ))}
+                            </div>
+                            <div className="flex items-center gap-2">
+                                <span className="text-[11px] text-slate-400 tabular-nums">
+                                    {filteredWatch.length}件を表示
+                                </span>
+                                {hasActiveWatchFilters && (
+                                    <button
+                                        type="button"
+                                        onClick={resetWatchFilters}
+                                        className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-500/40 text-[11px] font-semibold transition"
+                                    >
+                                        絞り込みを解除
+                                    </button>
+                                )}
+                            </div>
                         </div>
                     </div>
 
-                    {filteredWatch.length === 0 ? (
+                    {enrichedWatch.length === 0 ? (
                         <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/60 p-7 text-center text-xs text-slate-400 leading-relaxed">
                             表示できる購入検討銘柄がありません。
                             <br />
                             「＋ 購入検討銘柄を追加」や「🔗 連携・管理」から登録・取り込みができます。
+                        </div>
+                    ) : filteredWatch.length === 0 ? (
+                        <div className="card-glass rounded-xl p-6 text-center text-slate-400 text-xs">
+                            選択した条件に合う購入検討銘柄がありません。
+                            <br />
+                            <button
+                                type="button"
+                                onClick={resetWatchFilters}
+                                className="mt-2 px-3 py-1.5 rounded-lg bg-teal-600 text-white font-semibold"
+                            >
+                                絞り込みを解除
+                            </button>
                         </div>
                     ) : (
                         <div className="flex flex-col gap-3.5">

@@ -818,7 +818,7 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                                 onChange={(e) => setNewIsTarget(e.target.checked)}
                                 className="w-4 h-4 rounded text-indigo-600 bg-slate-950 border-slate-700"
                             />
-                            <span className="text-slate-300">2段階目標ライン（打診・本命）をカードに表示する</span>
+                            <span className="text-slate-300">買い増し対象にする（下がった時の買い時ラインを表示する）</span>
                         </label>
 
                         <label className="flex items-center gap-2 p-2.5 rounded-xl bg-slate-950/80 border border-slate-800 cursor-pointer">

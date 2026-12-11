@@ -31,6 +31,7 @@ import {
 import {
     DEFAULT_USDJPY_FALLBACK,
     buildEnrichedStock,
+    calcFinanceNavBadgeCount,
     calculateNisaReservedAmount,
     canonicalSymbolKey,
     generateStockId,
@@ -1012,15 +1013,19 @@ export default function Home() {
     const totalAssetInvestment = stockSummary.valuation + effectiveNisaTrustValue;
     const totalAssetProfit = stockSummary.profit + (effectiveNisaTrustValue - nisaTrustCost);
 
-    // 購入検討でライン到達中の件数
-    const watchHitCount = useMemo(() => {
-        return (portfolio.watchStocks || []).filter((s) => {
-            const norm = normalizeSymbolInput(s.symbol, s.type || s.currency);
-            const q = norm.ticker ? marketQuotes[norm.ticker] : undefined;
-            const e = buildEnrichedStock(s, q, usdJpy);
-            return e.lineStatus === 'core_in' || e.lineStatus === 'probe_in';
-        }).length;
-    }, [portfolio.watchStocks, marketQuotes, usdJpy]);
+    // 株管理ナビゲーション用バッジ件数（保有株［買い増し対象］の到達件数 ＋ 購入検討の到達件数）
+    const financeHitCount = useMemo(() => {
+        const rate = usdJpy > 0 ? usdJpy : DEFAULT_USDJPY_FALLBACK;
+        const enrichList = (list: StockItem[] | undefined) =>
+            (list || []).map((s) => {
+                const norm = normalizeSymbolInput(s.symbol, s.type || s.currency);
+                const q = norm.ticker ? marketQuotes[norm.ticker] : undefined;
+                return buildEnrichedStock(s, q, rate);
+            });
+        const enrichedHeld = enrichList(portfolio.heldStocks);
+        const enrichedWatch = enrichList(portfolio.watchStocks);
+        return calcFinanceNavBadgeCount(enrichedHeld, enrichedWatch);
+    }, [portfolio.heldStocks, portfolio.watchStocks, marketQuotes, usdJpy]);
 
     // --- 通常の支出・収入入力 ---
     const handlePayment = async () => {
@@ -3441,9 +3446,9 @@ export default function Home() {
                             >
                                 <span className="text-base leading-none">{tab.icon}</span>
                                 <span>{tab.label}</span>
-                                {tab.id === 'finance' && watchHitCount > 0 && (
+                                {tab.id === 'finance' && financeHitCount > 0 && (
                                     <span className="absolute top-1 right-4 sm:right-8 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black leading-tight">
-                                        {watchHitCount}
+                                        {financeHitCount}
                                     </span>
                                 )}
                             </button>
