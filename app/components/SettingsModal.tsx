@@ -9,6 +9,8 @@ import {
     TargetItem,
     ThemeOption,
 } from '../types';
+import { categoryLabel } from '@/lib/wallets';
+import { BUTTON_MAIN, BUTTON_SUB, Field, INPUT, Segmented, SplitSlider, Switch, TEXT_BUTTON } from './ui';
 
 export type ResetValuesState = {
     living: number;
@@ -70,6 +72,175 @@ type SettingsModalProps = {
     userName: string;
     onOpenHelp: () => void;
     onLogout: () => void;
+};
+
+const MAX_AMOUNT = 1000000000;
+
+const SUBSCRIPTION_CATEGORIES = [
+    '食費',
+    '日用品',
+    '趣味',
+    '仕事',
+    'その他',
+    '特別支出',
+    'アンコントロール',
+    'コントロール',
+    '貯金',
+];
+
+const toWhole = (raw: string, max = MAX_AMOUNT) => Math.max(0, Math.min(max, Math.floor(Number(raw) || 0)));
+
+const AmountField = ({
+    label,
+    value,
+    onChange,
+    max = MAX_AMOUNT,
+    placeholder,
+    note,
+}: {
+    label: string;
+    value: number;
+    onChange: (next: number) => void;
+    max?: number;
+    placeholder?: string;
+    note?: string;
+}) => (
+    <Field label={label} note={note}>
+        <input
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={max}
+            placeholder={placeholder}
+            className={`${INPUT} font-bold`}
+            value={value || ''}
+            onChange={(e) => onChange(toWhole(e.target.value, max))}
+        />
+    </Field>
+);
+
+const Section = ({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) => (
+    <section className="border-t border-line pt-6">
+        <h3 className="text-base font-bold">{title}</h3>
+        {note && <p className="mt-1 text-[13px] text-sub">{note}</p>}
+        <div className="mt-3 space-y-4">{children}</div>
+    </section>
+);
+
+/** 残高を直す行。財布の色の印をつけて、どのお金かを見分けやすくする */
+const BalanceRow = ({
+    mark,
+    label,
+    value,
+    placeholder,
+    onChange,
+}: {
+    mark: string;
+    label: string;
+    value: number | string;
+    placeholder?: string;
+    onChange: (raw: string) => void;
+}) => (
+    <label className="flex items-center gap-2.5 text-[15px]">
+        <span aria-hidden="true" className={`h-3 w-3 shrink-0 rounded ${mark}`} />
+        <span className="min-w-0 flex-1">{label}</span>
+        <input
+            type="number"
+            inputMode="numeric"
+            placeholder={placeholder}
+            className="h-12 w-36 shrink-0 rounded-xl bg-field px-3 text-right text-base font-bold"
+            value={value}
+            onChange={(e) => onChange(e.target.value)}
+        />
+    </label>
+);
+
+const SubscriptionForm = ({ onAdd }: { onAdd: (subscription: Subscription) => void }) => {
+    const [name, setName] = useState('');
+    const [amount, setAmount] = useState('');
+    const [payDay, setPayDay] = useState('');
+    const [category, setCategory] = useState('その他');
+    const [error, setError] = useState('');
+
+    const add = () => {
+        const parsedAmount = Number(amount);
+        const parsedDay = Number(payDay);
+        if (!name.trim()) return setError('名前を入れてください');
+        if (!Number.isFinite(parsedAmount) || parsedAmount < 1 || parsedAmount > 100000000) {
+            return setError('金額は1円以上で入れてください');
+        }
+        if (payDay.trim() !== '' && (!Number.isFinite(parsedDay) || parsedDay < 1 || parsedDay > 31)) {
+            return setError('支払日は1〜31で入れてください');
+        }
+        onAdd({
+            id: Date.now(),
+            name: name.trim().slice(0, 50),
+            amount: Math.floor(parsedAmount),
+            payDay: payDay.trim() === '' ? '' : Math.floor(parsedDay),
+            category,
+            lastPaidMonth: '',
+        });
+        setName('');
+        setAmount('');
+        setPayDay('');
+        setError('');
+    };
+
+    return (
+        <div className="space-y-3 rounded-[20px] border border-line p-4">
+            <Field label="名前">
+                <input
+                    type="text"
+                    maxLength={50}
+                    className={INPUT}
+                    placeholder="例：音楽アプリ"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                />
+            </Field>
+            <div className="grid grid-cols-2 gap-3">
+                <Field label="金額">
+                    <input
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        className={INPUT}
+                        value={amount}
+                        onChange={(e) => setAmount(e.target.value)}
+                    />
+                </Field>
+                <Field label="支払日">
+                    <input
+                        type="number"
+                        inputMode="numeric"
+                        min={1}
+                        max={31}
+                        className={INPUT}
+                        placeholder="1"
+                        value={payDay}
+                        onChange={(e) => setPayDay(e.target.value)}
+                    />
+                </Field>
+            </div>
+            <Field label="カテゴリ">
+                <select className={INPUT} value={category} onChange={(e) => setCategory(e.target.value)}>
+                    {SUBSCRIPTION_CATEGORIES.map((c) => (
+                        <option key={c} value={c}>
+                            {categoryLabel(c)}
+                        </option>
+                    ))}
+                </select>
+            </Field>
+            {error && (
+                <p role="alert" className="text-sm text-alert">
+                    {error}
+                </p>
+            )}
+            <button type="button" onClick={add} className={`${BUTTON_SUB} w-full`}>
+                固定費を追加
+            </button>
+        </div>
+    );
 };
 
 export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
@@ -142,928 +313,457 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
             currentAmount: 0,
         });
         setMovedNotice(
-            `プール金 ¥${amt.toLocaleString()} を生活防衛資金へ移動準備しました（下の「設定を保存して戻る」を押すと確定します）。`
+            `取り置きの ¥${amt.toLocaleString()} を備えへ移す準備をしました。下の「保存する」を押すと決まります。`
         );
     };
 
+    const handleVerifyCode = async () => {
+        try {
+            const res = await fetch('/api/verify-code', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ code: secretCode }),
+            });
+            const data = await res.json();
+            if (res.ok && data.ok) {
+                setIsUnlimitedArchive(true);
+                setSecretCode('');
+                alert('保存期間が無制限になりました。\n「保存する」を押すと決まります。');
+            } else {
+                alert(data.message || 'コードが違います');
+                setSecretCode('');
+            }
+        } catch {
+            alert('認証の確認に失敗しました');
+        }
+    };
+
+    const isTechnical = appMode === 'technical';
+    const isTactics = isTacticsMode && isTechnical;
+    const setReset = (patch: Partial<ResetValuesState>) => setTempResetValues({ ...tempResetValues, ...patch });
+    const setPool = (patch: Partial<TargetItem>) =>
+        setTargetItem({
+            name: targetItem?.name || '',
+            targetAmount: targetItem?.targetAmount || 0,
+            currentAmount: targetItem?.currentAmount || 0,
+            ...patch,
+        });
+
     return (
-        <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-xl border border-gray-100 dark:border-gray-700 overflow-hidden animation-fade-in max-w-md mx-auto">
-            <div className="bg-blue-600 p-4 flex items-center justify-between">
-                <span className="w-8" />
-                <h2 className="text-white font-bold text-sm tracking-widest uppercase">Settings</h2>
+        <div className="mx-auto max-w-xl">
+            <div className="flex items-center justify-between">
+                <h2 className="text-xl font-bold">設定</h2>
                 <button
                     type="button"
                     onClick={() => setIsSettingMode(false)}
-                    className="text-white/80 hover:text-white text-xs font-bold px-2 py-1"
+                    className="-mr-2 h-11 px-2 text-sm text-sub"
                 >
-                    ✕
+                    保存せずに閉じる
                 </button>
             </div>
-            <div className="p-6 space-y-8 max-h-[75vh] overflow-y-auto">
-                <section>
-                    <h3 className="text-xs font-bold text-gray-500 uppercase mb-3 border-b border-gray-100 dark:border-gray-700 pb-1">
-                        アプリモード設定
-                    </h3>
-                    <div className="flex gap-2 mb-2">
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setAppMode('simple');
-                                setIsTacticsMode(false);
-                            }}
-                            className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${
-                                appMode === 'simple'
-                                    ? 'bg-blue-600 text-white shadow-md'
-                                    : 'bg-gray-100 text-gray-500 dark:bg-gray-700'
-                            }`}
-                        >
-                            シンプルモード
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setAppMode('technical')}
-                            className={`flex-1 py-2 rounded-lg text-xs font-bold transition-all ${
-                                appMode === 'technical'
-                                    ? 'bg-indigo-600 text-white shadow-md'
-                                    : 'bg-gray-100 text-gray-500 dark:bg-gray-700'
-                            }`}
-                        >
-                            テクニカルモード
-                        </button>
-                    </div>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400">
-                        {appMode === 'simple'
-                            ? '「3つの財布」の基本機能のみを使用するシンプルなモードです。'
-                            : 'Tactics Mode、臨時収入・配当金の配分、自動積立などの高度な機能が利用できます。'}
-                    </p>
-                </section>
 
-                {appMode === 'technical' && (
-                    <>
-                        <section>
-                            <h3 className="text-xs font-bold text-gray-500 uppercase mb-3 border-b border-gray-100 dark:border-gray-700 pb-1">
-                                モード設定
-                            </h3>
-                            <div className="flex items-center justify-between bg-indigo-50 dark:bg-indigo-900/20 p-3 rounded-xl mb-2">
-                                <div>
-                                    <span className="text-xs font-bold text-indigo-600 dark:text-indigo-300 block">
-                                        Tactics Mode
-                                    </span>
-                                    <span className="text-[9px] text-gray-400 block">
-                                        資金の性質（義務・裁量）で管理
-                                    </span>
-                                </div>
-                                <div className="flex items-center gap-2">
-                                    <input
-                                        type="checkbox"
-                                        checked={isTacticsMode}
-                                        onChange={(e) => setIsTacticsMode(e.target.checked)}
-                                        className="toggle"
-                                    />
-                                </div>
-                            </div>
+            <div className="mt-3 space-y-8">
+                <section className="space-y-3">
+                    <Segmented
+                        label="アプリモード"
+                        options={[
+                            { id: 'simple', label: 'シンプル' },
+                            { id: 'technical', label: 'テクニカル' },
+                        ]}
+                        value={appMode}
+                        onChange={(mode) => {
+                            setAppMode(mode);
+                            if (mode === 'simple') setIsTacticsMode(false);
+                        }}
+                    />
+                    <p className="text-[13px] text-sub">
+                        {isTechnical
+                            ? '取り置き、臨時収入や配当金の分け方、自動の積立と固定費も使えます。'
+                            : '3つの財布の基本だけを使います。'}
+                    </p>
+                    {isTechnical && (
+                        <div>
+                            <Switch
+                                label="Tactics Mode"
+                                note="出費を「義務」と「裁量」に分けて管理します"
+                                checked={isTacticsMode}
+                                onChange={setIsTacticsMode}
+                            />
                             {isTacticsMode && (
-                                <button
-                                    type="button"
-                                    onClick={() => setTacticsGuideType('all')}
-                                    className="w-full text-center text-[10px] text-blue-500 underline py-1"
-                                >
-                                    【定義を確認】義務・裁量の分類例
+                                <button type="button" onClick={() => setTacticsGuideType('all')} className={TEXT_BUTTON}>
+                                    義務と裁量の分け方を見る
                                 </button>
                             )}
-                        </section>
-
-                        <section>
-                            <h3 className="text-xs font-bold text-pink-500 uppercase mb-3 border-b border-pink-100 dark:border-pink-900 pb-1">
-                                余剰金の扱い（生活費・特別費の余り）
-                            </h3>
-                            <div className="bg-pink-50 dark:bg-pink-900/20 p-3 rounded-xl mb-2">
-                                <p className="text-[10px] text-gray-500 dark:text-gray-300 mb-2">
-                                    給料日に前月の生活費・特別費が余っていた場合の行き先:
-                                </p>
-                                <div className="grid grid-cols-3 gap-1.5 mb-3">
-                                    <button
-                                        type="button"
-                                        onClick={() => setSurplusAction('defense')}
-                                        className={`py-2 px-1 rounded-lg text-[11px] font-bold transition ${
-                                            normalizedSurplus === 'defense'
-                                                ? 'bg-emerald-600 text-white shadow'
-                                                : 'bg-white dark:bg-gray-700 text-gray-500'
-                                        }`}
-                                    >
-                                        🏰 生活防衛資金
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setSurplusAction('invest')}
-                                        className={`py-2 px-1 rounded-lg text-[11px] font-bold transition ${
-                                            normalizedSurplus === 'invest'
-                                                ? 'bg-indigo-600 text-white shadow'
-                                                : 'bg-white dark:bg-gray-700 text-gray-500'
-                                        }`}
-                                    >
-                                        📈 投資待機資金
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => setSurplusAction('target')}
-                                        className={`py-2 px-1 rounded-lg text-[11px] font-bold transition ${
-                                            normalizedSurplus === 'target'
-                                                ? 'bg-pink-500 text-white shadow'
-                                                : 'bg-white dark:bg-gray-700 text-gray-500'
-                                        }`}
-                                    >
-                                        🎁 プール金
-                                    </button>
-                                </div>
-
-                                <div className="bg-white dark:bg-gray-700 p-2.5 rounded-lg space-y-2">
-                                    <div>
-                                        <label className="text-[10px] text-gray-400 block">
-                                            プール金 / 欲しい物 (名称)
-                                        </label>
-                                        <input
-                                            type="text"
-                                            maxLength={50}
-                                            className="w-full p-1 border-b border-gray-200 dark:border-gray-600 bg-transparent text-xs"
-                                            value={targetItem?.name || ''}
-                                            onChange={(e) =>
-                                                setTargetItem({
-                                                    name: e.target.value.slice(0, 50),
-                                                    targetAmount: targetItem?.targetAmount || 0,
-                                                    currentAmount: targetItem?.currentAmount || 0,
-                                                })
-                                            }
-                                            placeholder="例: プール金枠 / 新しい家電"
-                                        />
-                                    </div>
-                                    <div>
-                                        <label className="text-[10px] text-gray-400 block">
-                                            目標金額 (上限目安)
-                                        </label>
-                                        <input
-                                            type="number"
-                                            min={0}
-                                            max={1000000000}
-                                            className="w-full p-1 border-b border-gray-200 dark:border-gray-600 bg-transparent text-xs"
-                                            value={targetItem?.targetAmount || ''}
-                                            onChange={(e) =>
-                                                setTargetItem({
-                                                    name: targetItem?.name || '',
-                                                    targetAmount: Math.max(
-                                                        0,
-                                                        Math.min(1000000000, Math.floor(Number(e.target.value) || 0))
-                                                    ),
-                                                    currentAmount: targetItem?.currentAmount || 0,
-                                                })
-                                            }
-                                            placeholder="100000"
-                                        />
-                                    </div>
-                                    <p className="text-[9px] text-gray-400 mt-1">
-                                        ※欲しい物や不定期な出費用の貯金箱として使えます（残高がある場合はトップ画面に表示されます）。
-                                    </p>
-                                </div>
-                            </div>
-                        </section>
-
-                        <section>
-                            <h3 className="text-xs font-bold text-emerald-600 dark:text-emerald-400 uppercase mb-3 border-b border-emerald-100 dark:border-emerald-900 pb-1">
-                                配当金の配分ルール（株管理と連動）
-                            </h3>
-                            <div className="bg-emerald-50 dark:bg-emerald-900/20 p-3 rounded-xl space-y-3">
-                                <p className="text-[10px] text-gray-500 dark:text-gray-300 leading-relaxed">
-                                    株管理画面や財布画面で「配当金」を記録したときの自動振り分けルールです。
-                                </p>
-                                <div className="flex gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() =>
-                                            setDividendSettings({
-                                                ...dividendSettings,
-                                                mode: 'invest100',
-                                            })
-                                        }
-                                        className={`flex-1 py-2 px-2 rounded-lg text-[11px] font-bold transition ${
-                                            dividendSettings.mode === 'invest100'
-                                                ? 'bg-emerald-600 text-white shadow'
-                                                : 'bg-white dark:bg-gray-700 text-gray-500'
-                                        }`}
-                                    >
-                                        100% 投資待機資金へ
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() =>
-                                            setDividendSettings({
-                                                ...dividendSettings,
-                                                mode: 'split',
-                                            })
-                                        }
-                                        className={`flex-1 py-2 px-2 rounded-lg text-[11px] font-bold transition ${
-                                            dividendSettings.mode === 'split'
-                                                ? 'bg-emerald-600 text-white shadow'
-                                                : 'bg-white dark:bg-gray-700 text-gray-500'
-                                        }`}
-                                    >
-                                        一部を別枠へ分ける
-                                    </button>
-                                </div>
-
-                                {dividendSettings.mode === 'split' && (
-                                    <div className="bg-white dark:bg-gray-700 p-2.5 rounded-lg space-y-2.5">
-                                        <div className="flex items-center gap-3">
-                                            <div className="flex flex-col items-center min-w-[48px]">
-                                                <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-300">
-                                                    投資待機
-                                                </span>
-                                                <span className="text-sm font-bold font-mono text-indigo-600 dark:text-indigo-300">
-                                                    {dividendSettings.investRatio}%
-                                                </span>
-                                            </div>
-                                            <input
-                                                type="range"
-                                                min="0"
-                                                max="100"
-                                                step="10"
-                                                value={dividendSettings.investRatio}
-                                                onChange={(e) =>
-                                                    setDividendSettings({
-                                                        ...dividendSettings,
-                                                        investRatio: Math.max(
-                                                            0,
-                                                            Math.min(100, Number(e.target.value) || 0)
-                                                        ),
-                                                    })
-                                                }
-                                                className="flex-1 accent-emerald-500"
-                                            />
-                                            <div className="flex flex-col items-center min-w-[48px]">
-                                                <span className="text-[10px] font-bold text-pink-600 dark:text-pink-300">
-                                                    {dividendSettings.otherTarget === 'defense'
-                                                        ? '生活防衛'
-                                                        : 'プール金'}
-                                                </span>
-                                                <span className="text-sm font-bold font-mono text-pink-600 dark:text-pink-300">
-                                                    {100 - dividendSettings.investRatio}%
-                                                </span>
-                                            </div>
-                                        </div>
-                                        <div className="flex items-center gap-2 text-[10px] text-gray-500 dark:text-gray-300">
-                                            <span>残りの行き先:</span>
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    setDividendSettings({
-                                                        ...dividendSettings,
-                                                        otherTarget: 'target',
-                                                    })
-                                                }
-                                                className={`px-2 py-1 rounded font-bold ${
-                                                    dividendSettings.otherTarget === 'target'
-                                                        ? 'bg-pink-500 text-white'
-                                                        : 'bg-gray-100 dark:bg-gray-600'
-                                                }`}
-                                            >
-                                                🎁 プール金
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() =>
-                                                    setDividendSettings({
-                                                        ...dividendSettings,
-                                                        otherTarget: 'defense',
-                                                    })
-                                                }
-                                                className={`px-2 py-1 rounded font-bold ${
-                                                    dividendSettings.otherTarget === 'defense'
-                                                        ? 'bg-emerald-600 text-white'
-                                                        : 'bg-gray-100 dark:bg-gray-600'
-                                                }`}
-                                            >
-                                                🏰 生活防衛資金
-                                            </button>
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
-                        </section>
-
-                        <section>
-                            <h3 className="text-xs font-bold text-amber-500 uppercase mb-3 border-b border-amber-100 dark:border-amber-900 pb-1">
-                                臨時収入の按分コントロール
-                            </h3>
-                            <div className="bg-amber-50 dark:bg-amber-900/20 p-3 rounded-xl mb-2">
-                                <p className="text-[10px] text-gray-500 dark:text-gray-300 mb-2 leading-relaxed">
-                                    臨時収入があった際、「投資待機資金」と「プール金(Target枠)」へ自動で振り分けます。
-                                    <br />
-                                    <span className="font-bold text-amber-600 dark:text-amber-400">
-                                        推奨設定: 投資 50% / プール金 50%
-                                    </span>
-                                </p>
-                                <div className="flex items-center gap-3">
-                                    <div className="flex flex-col items-center">
-                                        <span className="text-[10px] font-bold text-indigo-600 dark:text-indigo-400">
-                                            投資待機
-                                        </span>
-                                        <span className="text-sm font-bold font-mono text-indigo-600 dark:text-indigo-400">
-                                            {tempIncomeInvestRatio}%
-                                        </span>
-                                    </div>
-                                    <input
-                                        type="range"
-                                        min="0"
-                                        max="100"
-                                        step="10"
-                                        value={tempIncomeInvestRatio}
-                                        onChange={(e) =>
-                                            setTempIncomeInvestRatio(
-                                                Math.max(0, Math.min(100, Number(e.target.value) || 0))
-                                            )
-                                        }
-                                        className="flex-1 accent-amber-500"
-                                    />
-                                    <div className="flex flex-col items-center">
-                                        <span className="text-[10px] font-bold text-pink-600 dark:text-pink-400">
-                                            プール
-                                        </span>
-                                        <span className="text-sm font-bold font-mono text-pink-600 dark:text-pink-400">
-                                            {100 - tempIncomeInvestRatio}%
-                                        </span>
-                                    </div>
-                                </div>
-                                {normalizedSurplus !== 'target' && (
-                                    <p className="text-[10px] text-amber-600 dark:text-amber-300 mt-2 font-bold">
-                                        ※「余剰金の扱い」が「プール金」以外のときは、臨時収入は全額「投資待機資金」に入ります。
-                                    </p>
-                                )}
-                            </div>
-                        </section>
-                    </>
-                )}
-
-                <section>
-                    <h3 className="text-xs font-bold text-blue-600 dark:text-blue-400 uppercase mb-3 border-b border-blue-100 dark:border-blue-900 pb-1">
-                        基本予算設定（毎月の給料日補充）
-                    </h3>
-                    <div className="bg-blue-50 dark:bg-blue-900/20 p-3 rounded-xl mb-4">
-                        <label className="text-[10px] text-blue-500 font-bold block mb-1">
-                            1ヶ月の総収入から自動振り分け (5:2:3)
-                        </label>
-                        <div className="flex gap-2">
-                            <input
-                                type="number"
-                                min={0}
-                                max={1000000000}
-                                placeholder="例: 300000"
-                                className="flex-1 p-2 bg-white dark:bg-gray-700 rounded text-sm"
-                                value={totalMonthlyIncome || ''}
-                                onChange={(e) =>
-                                    setTotalMonthlyIncome(
-                                        Math.max(0, Math.min(1000000000, Math.floor(Number(e.target.value) || 0)))
-                                    )
-                                }
-                            />
-                            <button
-                                type="button"
-                                onClick={calculateBudgetDistribution}
-                                className="bg-blue-600 text-white text-xs font-bold px-3 rounded shadow-sm"
-                            >
-                                反映
-                            </button>
                         </div>
+                    )}
+                </section>
+
+                <Section title="毎月の予算" note="給料日に、この金額をそれぞれの財布へ入れます">
+                    <div className="rounded-[20px] border border-line p-4">
+                        <AmountField
+                            label="手取りから5割・2割・3割に分ける"
+                            placeholder="例：300000"
+                            value={totalMonthlyIncome}
+                            onChange={setTotalMonthlyIncome}
+                        />
+                        <button
+                            type="button"
+                            onClick={calculateBudgetDistribution}
+                            className={`${BUTTON_SUB} mt-3 w-full`}
+                        >
+                            下の予算に反映
+                        </button>
                     </div>
-                    <div className="grid grid-cols-2 gap-4">
-                        <div className="col-span-2 flex items-center justify-between bg-gray-50 dark:bg-gray-700 p-2 rounded-lg">
-                            <span className="text-[10px] font-bold text-gray-500 dark:text-gray-300">
-                                生活費予算モード
-                            </span>
-                            <div className="flex gap-1">
-                                <button
-                                    type="button"
-                                    onClick={() => setLivingBudgetMode('daily')}
-                                    className={`px-2 py-1 text-[10px] rounded ${
-                                        livingBudgetMode === 'daily'
-                                            ? 'bg-blue-600 text-white'
-                                            : 'text-gray-400'
-                                    }`}
-                                >
-                                    日割(積上)
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setLivingBudgetMode('monthly')}
-                                    className={`px-2 py-1 text-[10px] rounded ${
-                                        livingBudgetMode === 'monthly'
-                                            ? 'bg-blue-600 text-white'
-                                            : 'text-gray-400'
-                                    }`}
-                                >
-                                    月額(減算)
-                                </button>
-                            </div>
-                        </div>
+
+                    <div className="space-y-3 rounded-[20px] bg-life-soft p-4 [&_input]:bg-background">
+                        <h4 className="font-bold">生活費</h4>
+                        <Segmented
+                            label="生活費の予算の立て方"
+                            options={[
+                                { id: 'daily', label: '1日ごとに増える' },
+                                { id: 'monthly', label: '1か月分まとめて' },
+                            ]}
+                            value={livingBudgetMode}
+                            onChange={setLivingBudgetMode}
+                        />
                         {livingBudgetMode === 'daily' ? (
-                            <div>
-                                <label className="text-[10px] text-gray-400 block mb-1">1日の生活費予算</label>
-                                <input
-                                    type="number"
-                                    min={0}
-                                    max={100000000}
-                                    className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded-lg text-sm"
-                                    value={dailyBudget || ''}
-                                    onChange={(e) =>
-                                        setDailyBudget(
-                                            Math.max(0, Math.min(100000000, Math.floor(Number(e.target.value) || 0)))
-                                        )
-                                    }
-                                />
-                            </div>
+                            <AmountField
+                                label="1日の予算"
+                                max={100000000}
+                                value={dailyBudget}
+                                onChange={setDailyBudget}
+                            />
                         ) : (
-                            <div>
-                                <label className="text-[10px] text-gray-400 block mb-1">1ヶ月の生活費予算</label>
-                                <input
-                                    type="number"
-                                    min={0}
-                                    max={1000000000}
-                                    className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded-lg text-sm"
-                                    value={monthlyLivingBudget || ''}
-                                    onChange={(e) =>
-                                        setMonthlyLivingBudget(
-                                            Math.max(0, Math.min(1000000000, Math.floor(Number(e.target.value) || 0)))
-                                        )
-                                    }
-                                />
-                            </div>
+                            <AmountField
+                                label="1か月の予算"
+                                value={monthlyLivingBudget}
+                                onChange={setMonthlyLivingBudget}
+                            />
                         )}
-                        <div>
-                            <label className="text-[10px] text-gray-400 block mb-1">給料日</label>
+                    </div>
+                    <div className="rounded-[20px] bg-free-soft p-4 [&_input]:bg-background">
+                        <h4 className="mb-2 font-bold">特別費</h4>
+                        <AmountField
+                            label="1か月の予算"
+                            value={monthlySavingTarget}
+                            onChange={setMonthlySavingTarget}
+                        />
+                    </div>
+                    <div className="rounded-[20px] bg-invest-soft p-4 [&_input]:bg-background">
+                        <h4 className="mb-2 font-bold">投資</h4>
+                        <AmountField
+                            label="1か月に待機へ入れる額"
+                            note="NISAの積立と、株を買うお金になります"
+                            value={monthlyInvestmentTarget}
+                            onChange={setMonthlyInvestmentTarget}
+                        />
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                        <AmountField
+                            label="備えに入れる額（月）"
+                            value={monthlyDefenseTarget}
+                            onChange={setMonthlyDefenseTarget}
+                        />
+                        <Field label="給料日">
                             <input
                                 type="number"
+                                inputMode="numeric"
                                 min={1}
                                 max={31}
-                                className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded-lg text-sm"
+                                className={`${INPUT} font-bold`}
                                 value={payday || ''}
                                 onChange={(e) =>
                                     setPayday(Math.max(1, Math.min(31, Math.floor(Number(e.target.value) || 1))))
                                 }
                             />
-                        </div>
-                        <div>
-                            <label className="text-[10px] text-gray-400 block mb-1">特別費積立(月)</label>
-                            <input
-                                type="number"
-                                min={0}
-                                max={1000000000}
-                                className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded-lg text-sm"
-                                value={monthlySavingTarget || ''}
-                                onChange={(e) =>
-                                    setMonthlySavingTarget(
-                                        Math.max(0, Math.min(1000000000, Math.floor(Number(e.target.value) || 0)))
-                                    )
-                                }
-                            />
-                        </div>
-                        <div>
-                            <label className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold block mb-1">
-                                生活防衛資金積立(月)
-                            </label>
-                            <input
-                                type="number"
-                                min={0}
-                                max={1000000000}
-                                className="w-full p-2 bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg text-sm"
-                                value={monthlyDefenseTarget || ''}
-                                onChange={(e) =>
-                                    setMonthlyDefenseTarget(
-                                        Math.max(0, Math.min(1000000000, Math.floor(Number(e.target.value) || 0)))
-                                    )
-                                }
-                            />
-                        </div>
-                        <div className="col-span-2">
-                            <label className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold block mb-1">
-                                投資待機資金積立(月) ※NISA積立＋個別株予算
-                            </label>
-                            <input
-                                type="number"
-                                min={0}
-                                max={1000000000}
-                                className="w-full p-2 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800 rounded-lg text-sm"
-                                value={monthlyInvestmentTarget || ''}
-                                onChange={(e) =>
-                                    setMonthlyInvestmentTarget(
-                                        Math.max(0, Math.min(1000000000, Math.floor(Number(e.target.value) || 0)))
-                                    )
-                                }
-                            />
-                        </div>
+                        </Field>
                     </div>
-                </section>
+                </Section>
 
-                <section>
-                    <h3 className="text-xs font-bold text-red-500 uppercase mb-3 border-b border-red-100 dark:border-red-900 pb-1">
-                        残高修正 (リセット)
-                    </h3>
+                {isTechnical && (
+                    <>
+                        <Section title="余ったお金の行き先" note="給料日に、生活費と特別費の残りを移す先です">
+                            <Segmented
+                                label="余ったお金の行き先"
+                                options={[
+                                    { id: 'invest', label: '投資の待機' },
+                                    { id: 'target', label: '取り置き' },
+                                    { id: 'defense', label: '備え' },
+                                ]}
+                                value={normalizedSurplus}
+                                onChange={setSurplusAction}
+                            />
+                        </Section>
 
+                        <Section title="取り置き" note="旅行や家電など、目的のあるお金を特別費の中で分けておけます">
+                            <Field label="取り置きの名前">
+                                <input
+                                    type="text"
+                                    maxLength={50}
+                                    className={INPUT}
+                                    placeholder="例：春の旅行"
+                                    value={targetItem?.name || ''}
+                                    onChange={(e) => setPool({ name: e.target.value.slice(0, 50) })}
+                                />
+                            </Field>
+                            <AmountField
+                                label="目標の金額"
+                                placeholder="100000"
+                                value={targetItem?.targetAmount || 0}
+                                onChange={(targetAmount) => setPool({ targetAmount })}
+                            />
+                        </Section>
+
+                        <Section title="配当金の分け方" note="配当金を記録したときの行き先です">
+                            <Segmented
+                                label="配当金の分け方"
+                                options={[
+                                    { id: 'invest100', label: 'すべて待機へ' },
+                                    { id: 'split', label: '一部を分ける' },
+                                ]}
+                                value={dividendSettings.mode}
+                                onChange={(mode) => setDividendSettings({ ...dividendSettings, mode })}
+                            />
+                            {dividendSettings.mode === 'split' && (
+                                <>
+                                    <Segmented
+                                        label="残りの行き先"
+                                        options={[
+                                            { id: 'target', label: '残りは取り置き' },
+                                            { id: 'defense', label: '残りは備え' },
+                                        ]}
+                                        value={dividendSettings.otherTarget}
+                                        onChange={(otherTarget) =>
+                                            setDividendSettings({ ...dividendSettings, otherTarget })
+                                        }
+                                    />
+                                    <SplitSlider
+                                        label="配当金を待機に入れる割合"
+                                        left="待機"
+                                        right={dividendSettings.otherTarget === 'defense' ? '備え' : '取り置き'}
+                                        value={dividendSettings.investRatio}
+                                        onChange={(investRatio) =>
+                                            setDividendSettings({ ...dividendSettings, investRatio })
+                                        }
+                                    />
+                                </>
+                            )}
+                        </Section>
+
+                        <Section title="臨時収入の分け方">
+                            {normalizedSurplus === 'target' ? (
+                                <SplitSlider
+                                    label="臨時収入を待機に入れる割合"
+                                    left="待機"
+                                    right="取り置き"
+                                    value={tempIncomeInvestRatio}
+                                    onChange={setTempIncomeInvestRatio}
+                                />
+                            ) : (
+                                <p className="text-sm">
+                                    すべて待機に入ります。分けるには「余ったお金の行き先」を取り置きにしてください。
+                                </p>
+                            )}
+                        </Section>
+
+                        <Section title="自動の積立と固定費">
+                            <div>
+                                <Switch
+                                    label="NISAの自動積立"
+                                    note="毎月、待機から投資信託へ移します"
+                                    checked={nisaSettings.enabled}
+                                    onChange={(enabled) => setNisaSettings({ ...nisaSettings, enabled })}
+                                />
+                                {nisaSettings.enabled && (
+                                    <>
+                                        <div className="mt-2 grid grid-cols-2 gap-3">
+                                            <AmountField
+                                                label="毎月の金額"
+                                                max={100000000}
+                                                value={nisaSettings.amount}
+                                                onChange={(amount) => setNisaSettings({ ...nisaSettings, amount })}
+                                            />
+                                            <Field label="積み立てる日">
+                                                <input
+                                                    type="number"
+                                                    inputMode="numeric"
+                                                    min={1}
+                                                    max={31}
+                                                    className={`${INPUT} font-bold`}
+                                                    value={nisaSettings.day || ''}
+                                                    onChange={(e) =>
+                                                        setNisaSettings({
+                                                            ...nisaSettings,
+                                                            day: Math.max(
+                                                                1,
+                                                                Math.min(31, Math.floor(Number(e.target.value) || 1))
+                                                            ),
+                                                        })
+                                                    }
+                                                />
+                                            </Field>
+                                        </div>
+                                        <p className="mt-2 text-[13px] text-sub">
+                                            積み立てる日までは、この金額を「株に使える額」から除いて表示します。
+                                        </p>
+                                    </>
+                                )}
+                            </div>
+                            <div>
+                                <h4 className="text-[15px] font-bold">毎月の固定費</h4>
+                                {subscriptions.length === 0 && (
+                                    <p className="mt-1 text-[13px] text-sub">
+                                        サブスクなどを登録すると、毎月自動で記録します。
+                                    </p>
+                                )}
+                                <ul className="mb-3 divide-y divide-line">
+                                    {subscriptions.map((s) => (
+                                        <li key={s.id} className="flex min-h-12 items-center gap-3 text-[15px]">
+                                            <span className="min-w-0 flex-1 break-words">{s.name}</span>
+                                            <b>{s.amount.toLocaleString('ja-JP')}円</b>
+                                            <button
+                                                type="button"
+                                                aria-label={`${s.name}を削除`}
+                                                onClick={() =>
+                                                    setSubscriptions(subscriptions.filter((i) => i.id !== s.id))
+                                                }
+                                                className="-mr-2 h-11 px-2 text-sm text-alert"
+                                            >
+                                                削除
+                                            </button>
+                                        </li>
+                                    ))}
+                                </ul>
+                                <SubscriptionForm onAdd={(added) => setSubscriptions([...subscriptions, added])} />
+                            </div>
+                        </Section>
+                    </>
+                )}
+
+                <Section title="いまの残高を直す" note="実際の残高とずれたときだけ使います">
+                    <BalanceRow
+                        mark="bg-life-strong"
+                        label={isTactics ? 'アンコントロール' : '生活費'}
+                        value={tempResetValues.living}
+                        onChange={(raw) => setReset({ living: Math.floor(Number(raw) || 0) })}
+                    />
+                    <BalanceRow
+                        mark="bg-free-strong"
+                        label={isTactics ? 'コントロール' : '特別費'}
+                        value={tempResetValues.special}
+                        onChange={(raw) => setReset({ special: Math.floor(Number(raw) || 0) })}
+                    />
+                    <BalanceRow
+                        mark="bg-invest-strong"
+                        label="投資の待機"
+                        value={tempResetValues.investCash}
+                        onChange={(raw) => setReset({ investCash: Math.floor(Number(raw) || 0) })}
+                    />
+                    <BalanceRow
+                        mark="bg-invest-strong"
+                        label="投資信託の元本"
+                        value={tempResetValues.nisaTrustCost}
+                        onChange={(raw) => setReset({ nisaTrustCost: Math.max(0, Math.floor(Number(raw) || 0)) })}
+                    />
+                    <BalanceRow
+                        mark="bg-invest-strong"
+                        label="投資信託の評価額"
+                        placeholder="元本と同じ"
+                        value={tempResetValues.nisaTrustValueInput}
+                        onChange={(nisaTrustValueInput) => setReset({ nisaTrustValueInput })}
+                    />
+                    <BalanceRow
+                        mark="bg-reserve dark:bg-reserve-fill"
+                        label="備え"
+                        value={tempResetValues.defenseFund}
+                        onChange={(raw) => setReset({ defenseFund: Math.floor(Number(raw) || 0) })}
+                    />
                     {targetItem && targetItem.currentAmount > 0 && (
-                        <div className="mb-4 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 space-y-2">
-                            <p className="text-[10px] text-emerald-700 dark:text-emerald-300 font-bold">
-                                💡 移行サポート：これまでのプール金を「生活防衛資金」へ移す
-                            </p>
-                            <button
-                                type="button"
-                                onClick={handleMovePoolToDefense}
-                                className="w-full py-2 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow transition"
-                            >
-                                今のプール金（¥{targetItem.currentAmount.toLocaleString()}）を生活防衛資金へ移す
-                            </button>
-                        </div>
+                        <button type="button" onClick={handleMovePoolToDefense} className={`${BUTTON_SUB} w-full`}>
+                            取り置きの {targetItem.currentAmount.toLocaleString('ja-JP')}円を備えへ移す
+                        </button>
                     )}
                     {movedNotice && (
-                        <p className="mb-3 text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 p-2 rounded-lg">
+                        <p role="status" className="text-sm">
                             {movedNotice}
                         </p>
                     )}
+                </Section>
 
-                    <div className="space-y-3">
-                        <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold text-gray-600 dark:text-gray-300">
-                                {isTacticsMode && appMode === 'technical'
-                                    ? 'アンコントロール(生活費) 残高'
-                                    : '生活費 残高'}
-                            </label>
-                            <input
-                                type="number"
-                                className="w-32 p-2 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900 rounded-lg text-right font-mono text-sm"
-                                value={tempResetValues.living}
-                                onChange={(e) =>
-                                    setTempResetValues({
-                                        ...tempResetValues,
-                                        living: Math.floor(Number(e.target.value) || 0),
-                                    })
-                                }
-                            />
-                        </div>
-                        <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold text-gray-600 dark:text-gray-300">
-                                {isTacticsMode && appMode === 'technical'
-                                    ? 'コントロール(特別費) 残高'
-                                    : '特別費 残高'}
-                            </label>
-                            <input
-                                type="number"
-                                className="w-32 p-2 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900 rounded-lg text-right font-mono text-sm"
-                                value={tempResetValues.special}
-                                onChange={(e) =>
-                                    setTempResetValues({
-                                        ...tempResetValues,
-                                        special: Math.floor(Number(e.target.value) || 0),
-                                    })
-                                }
-                            />
-                        </div>
-                        <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                                🏰 生活防衛資金 残高
-                            </label>
-                            <input
-                                type="number"
-                                className="w-32 p-2 bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg text-right font-mono text-sm"
-                                value={tempResetValues.defenseFund}
-                                onChange={(e) =>
-                                    setTempResetValues({
-                                        ...tempResetValues,
-                                        defenseFund: Math.floor(Number(e.target.value) || 0),
-                                    })
-                                }
-                            />
-                        </div>
-                        <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold text-indigo-600 dark:text-indigo-400">
-                                👛 投資待機資金 残高
-                            </label>
-                            <input
-                                type="number"
-                                className="w-32 p-2 bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800 rounded-lg text-right font-mono text-sm"
-                                value={tempResetValues.investCash}
-                                onChange={(e) =>
-                                    setTempResetValues({
-                                        ...tempResetValues,
-                                        investCash: Math.floor(Number(e.target.value) || 0),
-                                    })
-                                }
-                            />
-                        </div>
-                        <div className="flex items-center justify-between">
-                            <label className="text-xs font-bold text-gray-600 dark:text-gray-300">
-                                🌱 投資信託 (累計積立元本)
-                            </label>
-                            <input
-                                type="number"
-                                className="w-32 p-2 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900 rounded-lg text-right font-mono text-sm"
-                                value={tempResetValues.nisaTrustCost}
-                                onChange={(e) =>
-                                    setTempResetValues({
-                                        ...tempResetValues,
-                                        nisaTrustCost: Math.max(0, Math.floor(Number(e.target.value) || 0)),
-                                    })
-                                }
-                            />
-                        </div>
-                        <div className="flex items-center justify-between">
-                            <div>
-                                <label className="text-xs font-bold text-gray-600 dark:text-gray-300 block">
-                                    🌱 投資信託 (現在評価額)
-                                </label>
-                                <span className="text-[9px] text-gray-400">空欄なら元本と同額として表示</span>
-                            </div>
-                            <input
-                                type="number"
-                                placeholder="元本と同額"
-                                className="w-32 p-2 bg-red-50 dark:bg-red-900/20 border border-red-100 dark:border-red-900 rounded-lg text-right font-mono text-sm"
-                                value={tempResetValues.nisaTrustValueInput}
-                                onChange={(e) =>
-                                    setTempResetValues({
-                                        ...tempResetValues,
-                                        nisaTrustValueInput: e.target.value,
-                                    })
-                                }
-                            />
-                        </div>
-                    </div>
-                </section>
-
-                {appMode === 'technical' && (
-                    <section>
-                        <h3 className="text-xs font-bold text-indigo-600 dark:text-indigo-400 uppercase mb-3 border-b border-indigo-100 dark:border-indigo-900 pb-1">
-                            自動積立・固定費
-                        </h3>
-                        <div className="bg-indigo-50 dark:bg-indigo-900/30 p-3 rounded-xl mb-4">
-                            <div className="flex items-center justify-between mb-2">
-                                <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300">
-                                    NISA自動積立（投資信託）
-                                </span>
-                                <input
-                                    type="checkbox"
-                                    checked={nisaSettings.enabled}
-                                    onChange={(e) =>
-                                        setNisaSettings({ ...nisaSettings, enabled: e.target.checked })
-                                    }
-                                    className="toggle"
-                                />
-                            </div>
-                            {nisaSettings.enabled && (
-                                <div className="space-y-2">
-                                    <div className="flex gap-2">
-                                        <input
-                                            type="number"
-                                            min={0}
-                                            max={100000000}
-                                            placeholder="金額"
-                                            className="flex-1 p-2 rounded text-xs"
-                                            value={nisaSettings.amount || ''}
-                                            onChange={(e) =>
-                                                setNisaSettings({
-                                                    ...nisaSettings,
-                                                    amount: Math.max(
-                                                        0,
-                                                        Math.min(100000000, Math.floor(Number(e.target.value) || 0))
-                                                    ),
-                                                })
-                                            }
-                                        />
-                                        <input
-                                            type="number"
-                                            min={1}
-                                            max={31}
-                                            placeholder="日"
-                                            className="w-16 p-2 rounded text-xs"
-                                            value={nisaSettings.day || ''}
-                                            onChange={(e) =>
-                                                setNisaSettings({
-                                                    ...nisaSettings,
-                                                    day: Math.max(
-                                                        1,
-                                                        Math.min(31, Math.floor(Number(e.target.value) || 1))
-                                                    ),
-                                                })
-                                            }
-                                        />
-                                    </div>
-                                    <p className="text-[9px] text-indigo-600/80 dark:text-indigo-300/80">
-                                        ※ 積立実行日まで、この金額は「投資待機資金」から自動で取り置き（予約）されます。
-                                    </p>
-                                </div>
-                            )}
-                        </div>
-                        <div className="mb-2">
-                            <div className="flex justify-between items-center mb-2">
-                                <label className="text-[10px] text-gray-400 font-bold uppercase">
-                                    サブスクリプション
-                                </label>
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        const rawName = prompt('名称 (50文字以内)');
-                                        if (!rawName || !rawName.trim()) return;
-                                        const n = rawName.trim().slice(0, 50);
-                                        const a = prompt('金額 (1以上の整数)');
-                                        const parsedAmount = Number(a);
-                                        if (!a || !Number.isFinite(parsedAmount) || parsedAmount <= 0 || parsedAmount > 100000000) {
-                                            alert('金額には1以上の有効な数値を入力してください');
-                                            return;
-                                        }
-                                        const d = prompt('支払日 (1〜31、空欄で毎月1日以降)');
-                                        let parsedDay: number | '' = '';
-                                        if (d && d.trim() !== '') {
-                                            const numDay = Number(d);
-                                            if (!Number.isFinite(numDay) || numDay < 1 || numDay > 31) {
-                                                alert('支払日には1〜31の数値を入力してください');
-                                                return;
-                                            }
-                                            parsedDay = Math.floor(numDay);
-                                        }
-                                        const allowedCats = [
-                                            '食費',
-                                            '日用品',
-                                            '趣味',
-                                            '仕事',
-                                            'その他',
-                                            '特別支出',
-                                            'アンコントロール',
-                                            'コントロール',
-                                            '貯金',
-                                        ];
-                                        const c = prompt(`カテゴリ (${allowedCats.join(' / ')})`, 'その他');
-                                        const validCat = c && allowedCats.includes(c.trim()) ? c.trim() : 'その他';
-                                        setSubscriptions([
-                                            ...subscriptions,
-                                            {
-                                                id: Date.now(),
-                                                name: n,
-                                                amount: Math.floor(parsedAmount),
-                                                payDay: parsedDay,
-                                                category: validCat,
-                                                lastPaidMonth: '',
-                                            },
-                                        ]);
-                                    }}
-                                    className="text-[10px] bg-indigo-100 text-indigo-600 dark:bg-indigo-900/50 dark:text-indigo-300 px-2 py-1 rounded font-bold"
-                                >
-                                    追加
-                                </button>
-                            </div>
-                            <div className="space-y-1">
-                                {subscriptions.map((s) => (
-                                    <div
-                                        key={s.id}
-                                        className="flex justify-between text-xs p-2 bg-gray-50 dark:bg-gray-700 rounded"
-                                    >
-                                        <span>
-                                            {s.name} (¥{s.amount})
-                                        </span>
-                                        <button
-                                            type="button"
-                                            onClick={() =>
-                                                setSubscriptions(subscriptions.filter((i) => i.id !== s.id))
-                                            }
-                                            className="text-red-400"
-                                        >
-                                            削除
-                                        </button>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    </section>
-                )}
-
-                <section>
-                    <h3 className="text-xs font-bold text-gray-500 uppercase mb-3 border-b border-gray-100 dark:border-gray-700 pb-1">
-                        表示設定
-                    </h3>
-                    <div className="flex gap-2 mb-4">
-                        {(['light', 'dark', 'system'] as ThemeOption[]).map((t) => (
-                            <button
-                                type="button"
-                                key={t}
-                                onClick={() => setTheme(t)}
-                                className={`flex-1 py-2 text-xs font-bold rounded-lg border ${
-                                    theme === t
-                                        ? 'bg-gray-800 text-white dark:bg-white dark:text-gray-900 border-transparent'
-                                        : 'border-gray-200 dark:border-gray-600 text-gray-500'
-                                }`}
-                            >
-                                {t === 'light' ? 'ライト' : t === 'dark' ? 'ダーク' : '自動'}
-                            </button>
-                        ))}
-                    </div>
-                    <div className="flex items-center justify-between">
-                        <span className="text-xs text-gray-500">CSV出力機能</span>
-                        <input
-                            type="checkbox"
+                <Section title="表示とデータ">
+                    <Segmented
+                        label="画面の明るさ"
+                        options={[
+                            { id: 'light', label: 'ライト' },
+                            { id: 'dark', label: 'ダーク' },
+                            { id: 'system', label: '自動' },
+                        ]}
+                        value={theme}
+                        onChange={setTheme}
+                    />
+                    <div>
+                        <Switch
+                            label="CSVで書き出す"
+                            note="表計算ソフトで開ける形で、記録を保存できます"
                             checked={isCsvMode}
-                            onChange={(e) => setIsCsvMode(e.target.checked)}
+                            onChange={setIsCsvMode}
                         />
+                        {isCsvMode && (
+                            <button type="button" onClick={downloadCSV} className={TEXT_BUTTON}>
+                                過去の記録をダウンロード
+                            </button>
+                        )}
                     </div>
-                    {isCsvMode && (
-                        <button
-                            type="button"
-                            onClick={downloadCSV}
-                            className="mt-2 text-xs text-green-600 underline block mb-4"
-                        >
-                            過去データのダウンロード
-                        </button>
-                    )}
-
-                    {appMode === 'technical' && (
-                        <div className="mt-4 pt-4 border-t border-gray-100 dark:border-gray-700">
-                            <div className="flex justify-between items-center mb-2">
-                                <span className="text-[10px] text-gray-400 font-bold uppercase">
-                                    高度な設定 (保存期間)
-                                </span>
-                                {isUnlimitedArchive ? (
-                                    <span className="text-[10px] bg-green-100 text-green-600 dark:bg-green-900/30 dark:text-green-400 px-2 py-0.5 rounded font-bold">
-                                        無制限モード有効
-                                    </span>
-                                ) : (
-                                    <span className="text-[10px] bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-400 px-2 py-0.5 rounded font-bold">
-                                        直近6ヶ月
-                                    </span>
-                                )}
+                    {isTechnical && (
+                        <div>
+                            <div className="flex min-h-12 items-center justify-between text-[15px]">
+                                <span>記録を残す期間</span>
+                                <b>{isUnlimitedArchive ? '無制限' : '直近6か月'}</b>
                             </div>
                             {!isUnlimitedArchive && (
-                                <div className="flex gap-2">
+                                <div className="flex gap-2.5">
                                     <input
                                         type="password"
-                                        placeholder="認証コード(4桁)"
+                                        aria-label="無制限にするための認証コード"
+                                        placeholder="認証コード（4桁）"
                                         maxLength={4}
-                                        className="flex-1 p-2 bg-gray-50 dark:bg-gray-700 rounded text-xs text-center tracking-widest font-mono"
+                                        className={INPUT}
                                         value={secretCode}
                                         onChange={(e) => setSecretCode(e.target.value)}
                                     />
                                     <button
                                         type="button"
-                                        onClick={async () => {
-                                            try {
-                                                const res = await fetch('/api/verify-code', {
-                                                    method: 'POST',
-                                                    headers: { 'Content-Type': 'application/json' },
-                                                    body: JSON.stringify({ code: secretCode }),
-                                                });
-                                                const data = await res.json();
-                                                if (res.ok && data.ok) {
-                                                    setIsUnlimitedArchive(true);
-                                                    setSecretCode('');
-                                                    alert('無制限モードが解放されました。\n設定を保存してください。');
-                                                } else {
-                                                    alert(data.message || 'コードが違います');
-                                                    setSecretCode('');
-                                                }
-                                            } catch {
-                                                alert('認証の確認に失敗しました');
-                                            }
-                                        }}
-                                        className="bg-gray-800 dark:bg-gray-600 text-white text-xs px-3 rounded shadow-sm hover:bg-gray-700"
+                                        onClick={handleVerifyCode}
+                                        className={`${BUTTON_SUB} shrink-0`}
                                     >
-                                        適用
+                                        無制限にする
                                     </button>
                                 </div>
                             )}
                         </div>
                     )}
-                </section>
+                </Section>
 
-                <section>
-                    <h3 className="text-xs font-bold text-gray-500 mb-3 border-b border-gray-100 dark:border-gray-700 pb-1">
-                        使い方とアカウント
-                    </h3>
-                    <div className="flex gap-2">
-                        <button
-                            type="button"
-                            onClick={onOpenHelp}
-                            className="h-11 flex-1 rounded-full bg-field text-sm font-bold text-foreground"
-                        >
+                <Section title="使い方とアカウント">
+                    {userName && <p className="text-sm text-sub">{userName}さんでログイン中</p>}
+                    <div className="grid grid-cols-2 gap-2.5">
+                        <button type="button" onClick={onOpenHelp} className={BUTTON_SUB}>
                             使い方を見る
                         </button>
-                        <button
-                            type="button"
-                            onClick={onLogout}
-                            className="h-11 flex-1 rounded-full bg-field text-sm font-bold text-foreground"
-                        >
+                        <button type="button" onClick={onLogout} className={BUTTON_SUB}>
                             ログアウト
                         </button>
                     </div>
-                    {userName && <p className="mt-2 text-[13px] text-sub">{userName}さんでログイン中</p>}
-                </section>
+                </Section>
+            </div>
 
+            <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-background px-4 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))]">
                 <button
                     type="button"
                     onClick={handleUpdateSettings}
-                    className="w-full bg-blue-600 hover:bg-blue-700 text-white p-4 rounded-xl font-bold text-sm shadow-lg transition-transform active:scale-95"
+                    className={`${BUTTON_MAIN} mx-auto block w-full max-w-xl`}
                 >
-                    設定を保存して戻る
+                    保存する
                 </button>
             </div>
         </div>

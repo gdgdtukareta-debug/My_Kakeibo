@@ -2,18 +2,21 @@ import assert from 'node:assert/strict';
 import test, { describe } from 'node:test';
 
 import {
+    applyReserveMove,
     categoryLabel,
     describeInputDate,
     formatShortYen,
     formatYen,
     isIncoming,
     placeOfCategory,
+    previewReserveMove,
     recordActionLabel,
     reserveMonths,
     toDateInputValue,
     walletCategories,
     walletLevel,
     type RecordRouting,
+    type ReserveMove,
 } from './wallets';
 
 const routing: RecordRouting = {
@@ -109,5 +112,45 @@ describe('金額・日付の表示', () => {
         assert.equal(isIncoming({ category: 'その他', type: 'income' }), true);
         assert.equal(isIncoming({ category: 'その他', type: 'expense' }), false);
         assert.equal(isIncoming({ category: '配当金' }), true);
+    });
+});
+
+describe('備えの出し入れ', () => {
+    const now = { reserve: 186_000, investCash: 94_500, monthlyExpense: 42_000 };
+    const move = (over: Partial<ReserveMove>): ReserveMove => ({
+        mode: 'deposit',
+        amount: 50_000,
+        memo: '',
+        source: 'outside',
+        ...over,
+    });
+
+    test('待機から移したときだけ、待機が同じ額だけ減る', () => {
+        assert.deepEqual(applyReserveMove(move({}), { reserve: 100, investCash: 200 }), { reserve: 50_100, investCash: 200 });
+        const after = applyReserveMove(move({ source: 'investCash' }), now);
+        assert.equal(after.reserve, 236_000);
+        assert.equal(after.investCash, 44_500);
+    });
+
+    test('取り崩しは備えだけを減らす', () => {
+        const after = applyReserveMove(move({ mode: 'withdraw', source: 'investCash' }), now);
+        assert.equal(after.reserve, 136_000);
+        assert.equal(after.investCash, 94_500);
+    });
+
+    test('残高を超えると実行できない', () => {
+        assert.equal(previewReserveMove(move({ mode: 'withdraw', amount: 186_001 }), now).canSubmit, false);
+        assert.equal(previewReserveMove(move({ mode: 'withdraw', amount: 186_000 }), now).canSubmit, true);
+        assert.equal(previewReserveMove(move({ source: 'investCash', amount: 94_501 }), now).canSubmit, false);
+        assert.equal(previewReserveMove(move({ amount: 94_501 }), now).canSubmit, true);
+        assert.equal(previewReserveMove(move({ amount: 0 }), now).canSubmit, false);
+    });
+
+    test('実行後の状態を先に伝える', () => {
+        assert.equal(previewReserveMove(move({ mode: 'withdraw' }), now).message, '残りは¥136,000、3.2か月分になります');
+        assert.equal(
+            previewReserveMove(move({ source: 'investCash' }), now).message,
+            '備えは¥236,000、5.6か月分。待機は¥44,500に減ります'
+        );
     });
 });

@@ -12,30 +12,26 @@ import {
 } from '@/app/types';
 import {
     DEFAULT_USDJPY_FALLBACK,
-    SECTOR_OPTIONS,
     buildEnrichedStock,
     canonicalSymbolKey,
-    countHeldTargetLineHits,
-    countWatchLineHits,
     formatJpy,
-    formatNativePrice,
     generateStockId,
     matchesMarketFilter,
     normalizeSymbolInput,
     normalizeZoneRange,
-    parseOptionalNumber,
-    parseOptionalPrice,
     parseStrategyFloors,
     roundNum,
     sortHeldStocks,
-    splitHeldStocksForDisplay,
 } from '@/lib/financeUtils';
+import { StockGroup, groupStocks } from '@/lib/stockDisplay';
+import { Icon } from '../icons';
+import { BUTTON_MAIN, BUTTON_SUB, Field, INPUT, TEXT_BUTTON } from '../ui';
+import { AddWatchDialog } from './AddWatchDialog';
 import { BalanceBoard, FloorFilterValue } from './BalanceBoard';
-import { FloorSelector } from './FloorSelector';
 import { GasSyncPanel, SyncMergeMode } from './GasSyncPanel';
 import { StockCard } from './StockCard';
+import { StockEdit } from './StockEditDialog';
 import { DividendModal, TradeModal, TradeModalState } from './TradeAndDividendModals';
-import { ZoneBar } from './ZoneBar';
 
 type FinanceTab = 'held' | 'watch' | 'recommended' | 'sync';
 type HeldFilter = 'all' | 'line' | 'exit' | 'floor2' | 'off';
@@ -114,6 +110,77 @@ const LINE_PRIORITY: Record<string, number> = {
     unknown: 6,
 };
 
+const GROUP_TONES: Partial<Record<StockGroup['id'], string>> = {
+    review: 'text-alert',
+    buy: 'text-invest-strong',
+    near: 'text-foreground',
+};
+
+type Options<T extends string> = ReadonlyArray<readonly [T, string]>;
+
+const HELD_FILTERS: Options<HeldFilter> = [
+    ['all', 'すべて'],
+    ['line', '買い時・もうすぐ'],
+    ['exit', '撤退の目安に到達'],
+    ['floor2', '2階の見直し'],
+    ['off', '買い増しの対象外'],
+];
+const WATCH_FILTERS: Options<WatchFilter> = [
+    ['all', 'すべて'],
+    ['in', '買い時'],
+    ['near', 'もうすぐ買い時'],
+    ['none', '値段が未設定'],
+];
+const WATCH_SORTS: Options<WatchSort> = [
+    ['near', '買い時に近い順'],
+    ['yield', 'いまの利回り順'],
+    ['coreYield', '本命の利回り順'],
+    ['code', 'コード順'],
+];
+const FLOOR_FILTERS: Options<FloorFilterValue> = [
+    ['all', 'すべて'],
+    ['1F', '1階 永久保有'],
+    ['2F', '2階 成長回収'],
+    ['3F', '3階 株主優待'],
+    ['unset', '未設定'],
+];
+const MARKET_FILTERS: Options<MarketFilter> = [
+    ['all', 'すべて'],
+    ['jp', '日本株'],
+    ['foreign', '外国株'],
+];
+
+function FilterSelect<T extends string>({
+    label,
+    options,
+    value,
+    onChange,
+}: {
+    label: string;
+    options: Options<T>;
+    value: T;
+    onChange: (next: T) => void;
+}) {
+    return (
+        <Field label={label}>
+            <select className={INPUT} value={value} onChange={(e) => onChange(e.target.value as T)}>
+                {options.map(([id, name]) => (
+                    <option key={id} value={id}>
+                        {name}
+                    </option>
+                ))}
+            </select>
+        </Field>
+    );
+}
+
+const Empty = ({ text, children }: { text: string; children?: React.ReactNode }) => (
+    <div className="py-8 text-center">
+        <p className="text-sm text-sub">{text}</p>
+        {children && <div className="mt-4 flex flex-col items-center gap-2.5">{children}</div>}
+    </div>
+);
+
 export const FinanceView: React.FC<FinanceViewProps> = ({
     portfolio,
     marketQuotes,
@@ -151,36 +218,8 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     });
     const [dividendModalOpen, setDividendModalOpen] = useState(false);
 
-    // 購入検討追加フォーム状態
-    const [showAddWatch, setShowAddWatch] = useState(false);
-    const [addMarket, setAddMarket] = useState<'JP' | 'US'>('JP');
-    const [addCode, setAddCode] = useState('');
-    const [addName, setAddName] = useState('');
-    const [addAccount, setAddAccount] = useState('');
-    const [addSector, setAddSector] = useState('');
-    const [addExit, setAddExit] = useState('');
-    const [addFloors, setAddFloors] = useState<StrategyFloor[]>([]);
-    const [addPl, setAddPl] = useState('');
-    const [addPh, setAddPh] = useState('');
-    const [addCl, setAddCl] = useState('');
-    const [addCh, setAddCh] = useState('');
-    const [addDiv, setAddDiv] = useState('');
-    const [addMemo, setAddMemo] = useState('');
-    const [addErr, setAddErr] = useState('');
-    const [lookupLoading, setLookupLoading] = useState(false);
-    const [lookupResult, setLookupResult] = useState<{
-        found: boolean;
-        symbol: string;
-        isUS: boolean;
-        name: string;
-        currentPrice: number;
-        week52High: number;
-        week52Low: number;
-        priceChange: number;
-        priceChangePercent: number;
-        error?: string;
-    } | null>(null);
-    const [addingWatch, setAddingWatch] = useState(false);
+    const [isAddingWatch, setIsAddingWatch] = useState(false);
+    const [showFilters, setShowFilters] = useState(false);
 
     const showToast = (msg: string) => {
         setToastMsg(msg);
@@ -215,9 +254,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         [portfolio.recommendedStocks, enrichList]
     );
 
-    const heldHitCount = useMemo(() => countHeldTargetLineHits(enrichedHeld), [enrichedHeld]);
-    const watchHitCount = useMemo(() => countWatchLineHits(enrichedWatch), [enrichedWatch]);
-
     const totals = useMemo(() => {
         const valuation = enrichedHeld.reduce((sum, s) => sum + s.valuationJpy, 0);
         const cost = enrichedHeld.reduce((sum, s) => sum + s.costJpy, 0);
@@ -250,20 +286,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             return matchCat && matchFloor && matchMarket;
         });
     }, [enrichedHeld, heldFilter, heldFloorFilter, heldMarketFilter]);
-
-    const { primaryHeld, nonTargetHeld } = useMemo(
-        () => splitHeldStocksForDisplay(filteredHeld),
-        [filteredHeld]
-    );
-
-    const watchSummary = useMemo(() => {
-        return {
-            total: enrichedWatch.length,
-            coreIn: enrichedWatch.filter((s) => s.lineStatus === 'core_in').length,
-            probeIn: enrichedWatch.filter((s) => s.lineStatus === 'probe_in').length,
-            near: enrichedWatch.filter((s) => s.lineStatus === 'core_near' || s.lineStatus === 'probe_near').length,
-        };
-    }, [enrichedWatch]);
 
     const filteredWatch = useMemo(() => {
         const arr = enrichedWatch.filter((s) => {
@@ -315,23 +337,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         await onUpdatePortfolio({ ...portfolio, [key]: nextList });
     };
 
-    const handleSaveEdit = async (
-        stockId: string,
-        sheetTarget: StockSheetTarget,
-        fields: {
-            name: string;
-            sector: string;
-            purchaseDate?: string;
-            exitPrice: number | null;
-            dividend: number;
-            memo: string;
-            probeLow: number | null;
-            probeHigh: number | null;
-            coreLow: number | null;
-            coreHigh: number | null;
-            strategyFloors: StrategyFloor[];
-        }
-    ) => {
+    const handleSaveEdit = async (stockId: string, sheetTarget: StockSheetTarget, fields: StockEdit) => {
         const probe = normalizeZoneRange(fields.probeLow, fields.probeHigh);
         const core = normalizeZoneRange(fields.coreLow, fields.coreHigh);
         await updateListItem(sheetTarget, stockId, (item) => ({
@@ -348,29 +354,12 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             coreHigh: core.high,
             strategyFloors: fields.strategyFloors,
         }));
-        showToast('✅ 銘柄情報とラインを保存しました');
-    };
-
-    const handleQuickSaveFloors = async (
-        stockId: string,
-        sheetTarget: StockSheetTarget,
-        floors: StrategyFloor[]
-    ) => {
-        await updateListItem(sheetTarget, stockId, (item) => ({
-            ...item,
-            strategyFloors: parseStrategyFloors(floors),
-        }));
-        showToast('🏢 3階建ての役割を更新しました');
-    };
-
-    const handleSaveMemo = async (stockId: string, sheetTarget: StockSheetTarget, memo: string) => {
-        await updateListItem(sheetTarget, stockId, (item) => ({ ...item, memo }));
-        showToast('✅ メモを保存しました');
+        showToast('保存しました');
     };
 
     const handleToggleTarget = async (stockId: string, nextVal: boolean) => {
         await updateListItem('held', stockId, (item) => ({ ...item, isTarget: nextVal }));
-        showToast(nextVal ? '🎯 買い増し対象をONにしました' : '⚪ 買い増し対象をOFFにしました');
+        showToast(nextVal ? '買い増しの対象にしました' : '買い増しの対象から外しました');
     };
 
     const handleDelete = async (stockId: string, sheetTarget: StockSheetTarget) => {
@@ -382,7 +371,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 : 'recommendedStocks';
         const nextList = (portfolio[key] || []).filter((item) => item.id !== stockId);
         await onUpdatePortfolio({ ...portfolio, [key]: nextList });
-        showToast('🗑️ 削除しました');
+        showToast('削除しました');
     };
 
     const handlePromote1F = async (stockId: string) => {
@@ -392,7 +381,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             );
             return { ...item, strategyFloors: next };
         });
-        showToast('🏛️ 1階（永久保有）へ昇格しました！');
+        showToast('1階（永久保有）に上げました');
     };
 
     const handleMoveRecommendedToWatch = async (stockId: string) => {
@@ -403,7 +392,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         );
         if (
             alreadyWatch &&
-            !confirm(`「${target.name}（${target.symbol}）」はすでに購入検討にあります。重複して追加しますか？`)
+            !confirm(`「${target.name}（${target.symbol}）」はすでに検討中です。それでも追加しますか？`)
         ) {
             return;
         }
@@ -418,150 +407,18 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
             watchStocks: [...(portfolio.watchStocks || []), moved],
             recommendedStocks: (portfolio.recommendedStocks || []).filter((s) => s.id !== stockId),
         });
-        showToast(`🎯 「${target.name}」を購入検討リストへ移しました！`);
+        showToast(`「${target.name}」を検討に移しました`);
     };
 
-    // 購入検討フォーム：銘柄確認
-    const handleLookupCode = async () => {
-        const norm = normalizeSymbolInput(addCode, addMarket);
-        if (!norm.isValid || !norm.cleanSymbol) {
-            setAddErr('国内証券コード（例: 8306 / 130A）または米国株ティッカー（例: AAPL / VYM / BRK.B）を入力してください');
-            return;
-        }
-        setAddErr('');
-        setAddMarket(norm.market === 'US' ? 'US' : 'JP');
-        setLookupLoading(true);
-        try {
-            const res = await fetch('/api/stocks', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ action: 'lookup', code: norm.cleanSymbol, hint: addMarket }),
-            });
-            const data = await res.json();
-            setLookupResult(data);
-            if (data.found) {
-                setAddMarket(data.isUS ? 'US' : 'JP');
-                if (!addName.trim() && data.name) setAddName(data.name);
-                if (data.symbol) setAddCode(data.symbol);
-            }
-        } catch {
-            setLookupResult({
-                found: false,
-                symbol: norm.cleanSymbol,
-                isUS: norm.isUS,
-                name: '',
-                currentPrice: 0,
-                week52High: 0,
-                week52Low: 0,
-                priceChange: 0,
-                priceChangePercent: 0,
-                error: '株価の取得中に通信エラーが発生しました。',
-            });
-        } finally {
-            setLookupLoading(false);
-        }
+    const handleAddWatch = async (item: StockItem) => {
+        await onUpdatePortfolio({
+            ...portfolio,
+            watchStocks: [...(portfolio.watchStocks || []), item],
+        });
+        showToast(`「${item.name}」を検討に追加しました`);
+        onRefreshQuotes(false);
     };
 
-    const handleAddWatchSubmit = async () => {
-        const norm = normalizeSymbolInput(addCode, addMarket);
-        if (!norm.isValid || !norm.cleanSymbol) {
-            return setAddErr('国内証券コード（例: 8306 / 130A）または米国株ティッカー（例: AAPL / VYM / BRK.B）を入力してください');
-        }
-        const checkNum = (raw: string, label: string, allowZero: boolean) => {
-            const n = parseOptionalNumber(raw);
-            if (raw.trim() !== '' && n === null) return { ok: false as const, err: `「${label}」は数字で入力してください` };
-            if (n !== null && n < 0) return { ok: false as const, err: `「${label}」には0以上の数字を入力してください` };
-            if (!allowZero && n === 0) return { ok: true as const, val: null };
-            return { ok: true as const, val: n };
-        };
-        const rPl = checkNum(addPl, '打診買いラインの下限', false);
-        if (!rPl.ok) return setAddErr(rPl.err);
-        const rPh = checkNum(addPh, '打診買いラインの上限', false);
-        if (!rPh.ok) return setAddErr(rPh.err);
-        const rCl = checkNum(addCl, '本命ラインの下限', false);
-        if (!rCl.ok) return setAddErr(rCl.err);
-        const rCh = checkNum(addCh, '本命ラインの上限', false);
-        if (!rCh.ok) return setAddErr(rCh.err);
-        const rDiv = checkNum(addDiv, '1株年間配当', true);
-        if (!rDiv.ok) return setAddErr(rDiv.err);
-        const rExit = checkNum(addExit, '撤退金額', false);
-        if (!rExit.ok) return setAddErr(rExit.err);
-
-        const dup = (portfolio.watchStocks || []).find(
-            (s) => canonicalSymbolKey(s.symbol) === canonicalSymbolKey(norm.cleanSymbol)
-        );
-        if (dup && !confirm(`「${dup.name}（${dup.symbol}）」はすでに購入検討リストにあります。それでも追加しますか？`)) {
-            return;
-        }
-
-        const matchedLookup =
-            lookupResult && lookupResult.found && canonicalSymbolKey(lookupResult.symbol) === canonicalSymbolKey(norm.cleanSymbol)
-                ? lookupResult
-                : null;
-        const resolvedName = addName.trim() || matchedLookup?.name || norm.cleanSymbol;
-        const probe = normalizeZoneRange(rPl.val, rPh.val);
-        const core = normalizeZoneRange(rCl.val, rCh.val);
-
-        const newItem: StockItem = {
-            id: generateStockId(norm.cleanSymbol, 'watch'),
-            sheetTarget: 'watch',
-            type: norm.stockType,
-            symbol: norm.cleanSymbol,
-            isUS: norm.isUS,
-            currency: norm.isUS ? 'USD' : 'JPY',
-            name: resolvedName,
-            account: addAccount.trim() || '購入検討中',
-            shares: 0,
-            sharesUnit: '株',
-            avgPrice: 0,
-            priceUnit: norm.priceUnit,
-            dividend: rDiv.val ?? 0,
-            isTarget: false,
-            memo: addMemo.trim(),
-            probeLow: probe.low,
-            probeHigh: probe.high,
-            coreLow: core.low,
-            coreHigh: core.high,
-            strategyFloors: parseStrategyFloors(addFloors),
-            sector: addSector.trim(),
-            purchaseDate: '',
-            exitPrice: rExit.val,
-        };
-
-        setAddingWatch(true);
-        setAddErr('');
-        try {
-            await onUpdatePortfolio({
-                ...portfolio,
-                watchStocks: [...(portfolio.watchStocks || []), newItem],
-            });
-            setAddCode('');
-            setAddName('');
-            setAddAccount('');
-            setAddSector('');
-            setAddExit('');
-            setAddFloors([]);
-            setAddPl('');
-            setAddPh('');
-            setAddCl('');
-            setAddCh('');
-            setAddDiv('');
-            setAddMemo('');
-            setLookupResult(null);
-            setShowAddWatch(false);
-            showToast(`✅ 「${resolvedName}」を購入検討に追加しました！`);
-            onRefreshQuotes(false);
-        } finally {
-            setAddingWatch(false);
-        }
-    };
-
-    const addIsUS = addMarket === 'US';
-    const addUnitLabel = addIsUS ? 'USD・$' : '円';
-    const addDivNum = parseOptionalNumber(addDiv) ?? 0;
-    const addLookupPrice = lookupResult?.found ? lookupResult.currentPrice : 0;
-    const addPEff = parseOptionalPrice(addPh) ?? parseOptionalPrice(addPl);
-    const addCEff = parseOptionalPrice(addCh) ?? parseOptionalPrice(addCl);
     const hasActiveHeldFilters =
         heldFilter !== 'all' || heldFloorFilter !== 'all' || heldMarketFilter !== 'all';
     const hasActiveWatchFilters =
@@ -579,1039 +436,325 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
         setWatchMarketFilter('all');
     };
 
-    const renderHeldCard = (s: EnrichedStock) => (
-        <StockCard
-            key={s.id}
-            stock={s}
-            onSaveEdit={handleSaveEdit}
-            onQuickSaveFloors={handleQuickSaveFloors}
-            onSaveMemo={handleSaveMemo}
-            onToggleTarget={handleToggleTarget}
-            onDelete={handleDelete}
-            onOpenBuyModal={(target, stockId) =>
-                setTradeModal({
-                    open: true,
-                    mode: 'existing',
-                    selectedKey: `${target}:${stockId}`,
-                })
-            }
-            onOpenSellModal={(stockId, presetShares) =>
-                setTradeModal({
-                    open: true,
-                    mode: 'sell',
-                    selectedKey: `held:${stockId}`,
-                    presetShares,
-                })
-            }
-            onPromote1F={handlePromote1F}
-        />
+    const isWatchTab = activeTab === 'watch';
+    const filters = isWatchTab
+        ? { isActive: hasActiveWatchFilters, count: filteredWatch.length, reset: resetWatchFilters }
+        : { isActive: hasActiveHeldFilters, count: filteredHeld.length, reset: resetHeldFilters };
+    const hasUsStocks = [...enrichedHeld, ...enrichedWatch, ...enrichedRecommended].some((s) => s.isUS);
+
+    const openTrade = (mode: TradeModalState['mode'], selectedKey = '', presetShares?: number) =>
+        setTradeModal({ open: true, mode, selectedKey, presetShares });
+
+    const renderStocks = (stocks: EnrichedStock[]) =>
+        stocks.map((s) => (
+            <StockCard
+                key={s.id}
+                stock={s}
+                onSaveEdit={handleSaveEdit}
+                onDelete={handleDelete}
+                onBuy={(stock) => openTrade('existing', `${stock.sheetTarget}:${stock.id}`)}
+                onSell={(stockId, presetShares) => openTrade('sell', `held:${stockId}`, presetShares)}
+                onToggleTarget={handleToggleTarget}
+                onPromote1F={handlePromote1F}
+                onMoveToWatch={handleMoveRecommendedToWatch}
+            />
+        ));
+
+    const renderGroups = (stocks: EnrichedStock[]) =>
+        groupStocks(stocks).map((group) => (
+            <section key={group.id} className="pt-5">
+                <h3 className={`text-sm font-bold ${GROUP_TONES[group.id] ?? 'text-sub'}`}>
+                    {group.title} {group.stocks.length}件
+                </h3>
+                {renderStocks(group.stocks)}
+            </section>
+        ));
+
+    const noMatch = (
+        <Empty text="条件に合う銘柄がありません">
+            <button type="button" onClick={filters.reset} className={BUTTON_SUB}>
+                絞り込みをやめる
+            </button>
+        </Empty>
     );
 
     return (
-        <div className="bg-[#0b0f19] text-slate-100 rounded-3xl p-3 sm:p-5 flex flex-col gap-4 shadow-xl border border-slate-800/90">
-            {/* トースト */}
+        <div className="grid grid-cols-1 gap-7 md:grid-cols-2 md:items-start md:gap-12">
             {toastMsg && (
-                <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[60] max-w-[92vw] px-4 py-2.5 rounded-xl bg-slate-900/95 border border-teal-500/50 text-teal-100 text-xs font-semibold shadow-2xl text-center">
+                <p
+                    role="status"
+                    className="fixed bottom-24 left-1/2 z-[60] w-max max-w-[92vw] -translate-x-1/2 rounded-[20px] bg-action px-5 py-3 text-center text-sm font-bold text-action-on"
+                >
                     {toastMsg}
-                </div>
+                </p>
             )}
 
-            {/* ヘッダー */}
-            <header className="card-glass rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 shadow-lg">
-                <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-indigo-600 to-violet-500 flex items-center justify-center text-xl shadow-md flex-shrink-0">
-                        🏢
-                    </div>
-                    <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                            <h2 className="font-bold text-base sm:text-lg text-white">3階建て 株管理（Finance）</h2>
-                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-indigo-500/20 text-indigo-200 border border-indigo-500/35 font-semibold">
-                                🇯🇵 日本株・🇺🇸 米国株
-                            </span>
-                        </div>
-                        <div className="flex items-center gap-2 flex-wrap mt-0.5">
-                            <p className="text-xs text-slate-400">最終更新: {quotesUpdatedAt || '--:--'}</p>
-                            {rate > 0 && (
-                                <span
-                                    className={`text-[11px] font-bold px-2 py-0.5 rounded-full tabular-nums ${
-                                        isFxFallback
-                                            ? 'bg-amber-500/20 text-amber-200 border border-amber-500/50'
-                                            : 'bg-sky-500/15 text-sky-200 border border-sky-500/35'
-                                    }`}
-                                >
-                                    {isFxFallback
-                                        ? `⚠️ 為替仮レート $1 = ¥${rate.toFixed(2)}`
-                                        : `🇺🇸 $1 = ¥${rate.toFixed(2)}`}
-                                </span>
-                            )}
-                        </div>
-                    </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 w-full sm:w-auto justify-end flex-wrap">
-                    <button
-                        type="button"
-                        disabled={quotesLoading}
-                        onClick={() => onRefreshQuotes(true)}
-                        className="bg-slate-800 hover:bg-slate-700 text-indigo-300 hover:text-white border border-slate-700 font-semibold text-xs px-3 py-2 rounded-xl transition flex items-center gap-1 shadow-sm disabled:opacity-60"
-                    >
-                        <span className={quotesLoading ? 'inline-block animate-spin' : ''}>🔄</span>
-                        <span>{quotesLoading ? '更新中' : '株価更新'}</span>
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={() => setDividendModalOpen(true)}
-                        className="bg-emerald-600/30 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 font-semibold text-xs px-3 py-2 rounded-xl transition flex items-center gap-1 shadow-sm"
-                    >
-                        <span>💰</span>
-                        <span>＋ 配当金を記録</span>
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={() =>
-                            setTradeModal({
-                                open: true,
-                                mode: 'existing',
-                                selectedKey: '',
-                            })
-                        }
-                        className="bg-indigo-600 hover:bg-indigo-500 text-white font-bold text-xs px-3.5 py-2 rounded-xl transition flex items-center gap-1 shadow-md"
-                    >
-                        <span>💼</span>
-                        <span>＋ 取引を登録</span>
-                    </button>
-                </div>
-            </header>
-
-            {/* 総評価額＆統合予算サマリー */}
-            <div className="card-glass rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg border-indigo-500/30">
-                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-baseline gap-2">
-                    <div>
-                        <div className="text-xs text-slate-400">個別株の総評価額（日本株＋米国株円換算）</div>
-                        <div className="text-3xl sm:text-4xl font-extrabold text-white tracking-tight mt-0.5 tabular-nums">
-                            {formatJpy(totals.valuation)}
-                        </div>
-                    </div>
-                    <div className="flex gap-5 sm:text-right">
-                        <div>
-                            <div className="text-xs text-slate-400">通算評価損益</div>
-                            <div
-                                className={`text-base sm:text-lg font-extrabold mt-0.5 tabular-nums ${
-                                    totals.profit > 0
-                                        ? 'text-emerald-400'
-                                        : totals.profit < 0
-                                        ? 'text-rose-400'
-                                        : 'text-slate-300'
-                                }`}
-                            >
-                                {totals.profit >= 0 ? '+' : ''}
-                                {formatJpy(totals.profit)} ({totals.profit >= 0 ? '+' : ''}
-                                {totals.profitRate}%)
-                            </div>
-                        </div>
-                        <div>
-                            <div className="text-xs text-slate-400">予想年間配当</div>
-                            <div className="text-base sm:text-lg font-extrabold text-emerald-300 mt-0.5 tabular-nums">
-                                {formatJpy(totals.annualDividend)}/年
-                            </div>
-                        </div>
-                    </div>
-                </div>
-
-                {/* 統一予算表示（財布アプリと完全連動） */}
-                <div className="pt-3 border-t border-slate-800/80 rounded-xl bg-slate-950/70 p-3.5 border border-indigo-500/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div>
-                        <div className="text-xs text-indigo-300 font-semibold flex items-center gap-1.5">
-                            <span>👛</span> いま個別株に使える金額（財布アプリ連動）
-                        </div>
-                        <div
-                            className={`text-2xl sm:text-3xl font-extrabold mt-0.5 tabular-nums ${
-                                availableForStock < 0 ? 'text-rose-400' : 'text-white'
-                            }`}
+            <div>
+                <div className="flex items-center justify-between">
+                    <h2 className="text-base font-bold">株の評価額</h2>
+                    <div className="flex items-center text-[13px] text-sub">
+                        <span>{quotesLoading ? '更新しています' : quotesUpdatedAt && `${quotesUpdatedAt} 時点`}</span>
+                        <button
+                            type="button"
+                            aria-label="株価を更新"
+                            disabled={quotesLoading}
+                            onClick={() => onRefreshQuotes(true)}
+                            className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full text-foreground disabled:opacity-40"
                         >
-                            {formatJpy(availableForStock)}
-                        </div>
-                    </div>
-                    <div className="flex flex-col sm:items-end gap-1 text-xs text-slate-300 tabular-nums">
-                        <div>
-                            投資待機資金 合計: <strong className="text-white">{formatJpy(investCash)}</strong>
-                        </div>
-                        <div className="text-[11px] text-slate-400">
-                            {nisaReserved > 0 ? (
-                                <span className="text-amber-300 font-semibold">
-                                    ※ 今月のNISA積立予約 {formatJpy(nisaReserved)} を自動でよけています
-                                </span>
-                            ) : (
-                                <span>※ 今月のNISA積立予約: ¥0（実行済みまたは設定なし）</span>
-                            )}
-                        </div>
+                            <Icon name="refresh" size={22} />
+                        </button>
                     </div>
                 </div>
-            </div>
+                <p className="text-[42px] leading-tight font-bold tracking-tight">{formatJpy(totals.valuation)}</p>
+                <p className="mt-1 flex flex-wrap gap-x-5">
+                    <span>
+                        損益{' '}
+                        <b className={totals.profit < 0 ? 'text-alert' : ''}>
+                            {totals.profit < 0 ? '−' : '+'}
+                            {Math.abs(Math.round(totals.profit)).toLocaleString('ja-JP')}
+                        </b>
+                        （{totals.profitRate < 0 ? '−' : '+'}
+                        {Math.abs(totals.profitRate)}%）
+                    </span>
+                    <span>
+                        配当 <b>{Math.round(totals.annualDividend).toLocaleString('ja-JP')}</b>/年
+                    </span>
+                </p>
+                {(hasUsStocks || isFxFallback) && (
+                    <p className="text-[13px] text-sub">
+                        1ドル {rate.toFixed(2)}円で計算{isFxFallback && '（為替を取得できないため仮の値）'}
+                    </p>
+                )}
 
-            {/* 4タブナビゲーション */}
-            <nav className="grid grid-cols-4 gap-1.5 bg-slate-950/90 p-1.5 rounded-2xl border border-slate-800">
-                <button
-                    type="button"
-                    onClick={() => setActiveTab('held')}
-                    className={`relative py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 ${
-                        activeTab === 'held'
-                            ? 'bg-indigo-600 text-white shadow'
-                            : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                >
-                    <span>📈</span>
-                    <span className="truncate">保有株 ({enrichedHeld.length})</span>
-                    {heldHitCount > 0 && (
-                        <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-black">
-                            {heldHitCount}
-                        </span>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-x-2 gap-y-2.5 rounded-[22px] bg-invest-soft p-3 pl-[18px]">
+                    <p>
+                        <span className="block text-[13px]">待機から株に使える</span>
+                        <b className={`text-[22px] leading-tight ${availableForStock < 0 ? 'text-alert' : ''}`}>
+                            {formatJpy(availableForStock)}
+                        </b>
+                    </p>
+                    <div className="flex gap-2">
+                        <button
+                            type="button"
+                            onClick={() => setDividendModalOpen(true)}
+                            className="h-11 rounded-full border border-foreground px-4 text-[15px] font-bold whitespace-nowrap"
+                        >
+                            配当を記録
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => openTrade('existing')}
+                            className="h-11 rounded-full bg-action px-[18px] text-[15px] font-bold whitespace-nowrap text-action-on"
+                        >
+                            売買
+                        </button>
+                    </div>
+                    {nisaReserved > 0 && (
+                        <p className="w-full text-[13px]">
+                            待機 {Math.round(investCash).toLocaleString('ja-JP')}円から、今月の積立の予定{' '}
+                            {Math.round(nisaReserved).toLocaleString('ja-JP')}円を除いた額です
+                        </p>
                     )}
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setActiveTab('watch')}
-                    className={`relative py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 ${
-                        activeTab === 'watch'
-                            ? 'bg-teal-600 text-white shadow'
-                            : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                >
-                    <span>🎯</span>
-                    <span className="truncate">検討 ({enrichedWatch.length})</span>
-                    {watchHitCount > 0 && (
-                        <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-black">
-                            {watchHitCount}
-                        </span>
-                    )}
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setActiveTab('recommended')}
-                    className={`py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 ${
-                        activeTab === 'recommended'
-                            ? 'bg-amber-500 text-slate-950 shadow'
-                            : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                >
-                    <span>✨</span>
-                    <span className="truncate">おすすめ ({enrichedRecommended.length})</span>
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setActiveTab('sync')}
-                    className={`py-2.5 px-2 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1 ${
-                        activeTab === 'sync'
-                            ? 'bg-slate-700 text-white shadow'
-                            : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                >
-                    <span>🔗</span>
-                    <span className="truncate">連携・管理</span>
-                </button>
-            </nav>
+                </div>
 
-            {/* TAB 1: 保有株 */}
-            {activeTab === 'held' && (
-                <section className="flex flex-col gap-4">
+                <div className="mt-6">
                     <BalanceBoard
                         stocks={enrichedHeld}
                         currentFloorFilter={heldFloorFilter}
-                        onSelectFloor={(f) =>
-                            setHeldFloorFilter((prev) => (prev === f && f !== 'all' ? 'all' : f))
-                        }
+                        onSelectFloor={(f) => {
+                            setActiveTab('held');
+                            setHeldFloorFilter((prev) => (prev === f ? 'all' : f));
+                        }}
                     />
+                </div>
+            </div>
 
-                    {/* 絞り込み */}
-                    <div className="card-glass rounded-2xl p-3 flex flex-col gap-2.5 bg-slate-950/60 border-slate-800">
-                        <div className="flex gap-1.5 flex-wrap text-xs">
-                            {(
-                                [
-                                    { id: 'all', label: 'すべて表示' },
-                                    { id: 'line', label: '🎯 ライン内・接近' },
-                                    { id: 'exit', label: '🚨 撤退金額到達' },
-                                    { id: 'floor2', label: '🔔 2階出口・3年見直し' },
-                                    { id: 'off', label: '⚪ 買い増し対象OFF' },
-                                ] as Array<{ id: HeldFilter; label: string }>
-                            ).map((f) => (
-                                <button
-                                    key={f.id}
-                                    type="button"
-                                    onClick={() => setHeldFilter(f.id)}
-                                    className={`px-2.5 py-1 rounded-lg text-xs transition ${
-                                        heldFilter === f.id
-                                            ? 'bg-indigo-600 text-white font-semibold'
-                                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                    }`}
-                                >
-                                    {f.label}
-                                </button>
-                            ))}
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/60">
-                            <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                                <span className="text-[11px] text-slate-400 font-semibold mr-0.5">🏢 階層:</span>
-                                {(
-                                    [
-                                        { id: 'all', label: '全階層' },
-                                        { id: '1F', label: '🏛️ 1階' },
-                                        { id: '2F', label: '🚀 2階' },
-                                        { id: '3F', label: '🎁 3階' },
-                                        { id: 'unset', label: '未設定' },
-                                    ] as Array<{ id: FloorFilterValue; label: string }>
-                                ).map((b) => (
-                                    <button
-                                        key={b.id}
-                                        type="button"
-                                        onClick={() => setHeldFloorFilter(b.id)}
-                                        className={`px-2.5 py-1 rounded-lg text-xs transition ${
-                                            heldFloorFilter === b.id
-                                                ? 'bg-indigo-600 text-white font-semibold'
-                                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                        }`}
-                                    >
-                                        {b.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/60">
-                            <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                                <span className="text-[11px] text-slate-400 font-semibold mr-0.5">🌐 区分:</span>
-                                {(
-                                    [
-                                        { id: 'all', label: 'すべて' },
-                                        { id: 'jp', label: '🇯🇵 国内株' },
-                                        { id: 'foreign', label: '🌎 国外株（米国株）' },
-                                    ] as Array<{ id: MarketFilter; label: string }>
-                                ).map((m) => (
-                                    <button
-                                        key={m.id}
-                                        type="button"
-                                        onClick={() => setHeldMarketFilter(m.id)}
-                                        className={`px-2.5 py-1 rounded-lg text-xs transition ${
-                                            heldMarketFilter === m.id
-                                                ? 'bg-indigo-600 text-white font-semibold'
-                                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                        }`}
-                                    >
-                                        {m.label}
-                                    </button>
-                                ))}
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <span className="text-[11px] text-slate-400 tabular-nums">
-                                    {filteredHeld.length}件を表示
-                                </span>
-                                {hasActiveHeldFilters && (
-                                    <button
-                                        type="button"
-                                        onClick={resetHeldFilters}
-                                        className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-indigo-300 border border-indigo-500/40 text-[11px] font-semibold transition"
-                                    >
-                                        絞り込みを解除
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                    </div>
-
-                    {enrichedHeld.length === 0 ? (
-                        <div className="card-glass rounded-xl p-6 text-center text-slate-400 text-xs leading-relaxed space-y-2">
-                            <p>保有中の銘柄がまだありません。</p>
-                            <p>
-                                スプレッドシートをお引越しする場合は「🔗 連携・管理」タブからワンボタンで取り込めます！
-                            </p>
-                            <button
-                                type="button"
-                                onClick={() => setActiveTab('sync')}
-                                className="mt-1 inline-block px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-bold"
-                            >
-                                🔗 スプレッドシートから取り込む
-                            </button>
-                        </div>
-                    ) : filteredHeld.length === 0 ? (
-                        <div className="card-glass rounded-xl p-6 text-center text-slate-400 text-xs">
-                            選択した条件に合う保有銘柄がありません。
-                            <br />
-                            <button
-                                type="button"
-                                onClick={resetHeldFilters}
-                                className="mt-2 px-3 py-1.5 rounded-lg bg-indigo-600 text-white font-semibold"
-                            >
-                                絞り込みを解除
-                            </button>
-                        </div>
-                    ) : (
-                        <div className="flex flex-col gap-3">
-                            {primaryHeld.map(renderHeldCard)}
-
-                            {nonTargetHeld.length > 0 && (
-                                <div className="border-t border-dashed border-slate-700/80 pt-4 mt-1 flex flex-col gap-3">
-                                    <div className="rounded-xl bg-slate-900/70 border border-slate-800 px-3.5 py-2.5">
-                                        <div className="text-xs font-bold text-slate-200">
-                                            ⚪ 買い増し対象外の保有株（{nonTargetHeld.length}銘柄）
-                                        </div>
-                                        <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
-                                            買い増し対象がOFFの銘柄です（撤退目安や2階の見直しサインが出た場合は自動で上部に移動します）
-                                        </p>
-                                    </div>
-                                    <div className="flex flex-col gap-3 opacity-90">
-                                        {nonTargetHeld.map(renderHeldCard)}
-                                    </div>
-                                </div>
-                            )}
-                        </div>
-                    )}
-                </section>
-            )}
-
-            {/* TAB 2: 購入検討 */}
-            {activeTab === 'watch' && (
-                <section className="flex flex-col gap-4">
-                    <div className="card-glass rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 shadow-lg border-teal-500/30">
-                        <div className="flex flex-wrap justify-between items-start gap-2.5">
-                            <div>
-                                <div className="flex items-center gap-2">
-                                    <span className="text-lg">🎯</span>
-                                    <h2 className="font-bold text-base text-white">購入検討銘柄</h2>
-                                </div>
-                                <p className="text-xs text-slate-400 mt-1">
-                                    これから買いたい銘柄{' '}
-                                    <strong className="text-white text-sm tabular-nums">{watchSummary.total}</strong> 件
-                                </p>
-                            </div>
-                            <div className="flex items-center gap-1.5">
-                                <button
-                                    type="button"
-                                    onClick={() => setShowAddWatch((p) => !p)}
-                                    className="bg-teal-600 hover:bg-teal-500 text-white font-bold text-xs px-3 py-2 rounded-xl transition flex items-center gap-1 shadow-md"
-                                >
-                                    <span>＋</span>
-                                    <span>追加</span>
-                                </button>
-                                <button
-                                    type="button"
-                                    disabled={quotesLoading}
-                                    onClick={() => onRefreshQuotes(true)}
-                                    className="bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-500/40 font-semibold text-xs px-3 py-2 rounded-xl transition flex items-center gap-1 disabled:opacity-60"
-                                >
-                                    <span>🔄</span>
-                                    <span>価格更新</span>
-                                </button>
-                            </div>
-                        </div>
-
-                        <div className="grid grid-cols-3 gap-2">
-                            <button
-                                type="button"
-                                onClick={() => setWatchFilter('in')}
-                                className="text-left rounded-xl p-2.5 bg-rose-950/30 border border-rose-500/40 hover:border-rose-400 transition"
-                            >
-                                <div className="text-[11px] text-rose-200 font-semibold">🔥 本命ライン内</div>
-                                <div className="flex items-baseline gap-1 mt-0.5">
-                                    <span className="text-xl font-extrabold text-rose-300 tabular-nums">
-                                        {watchSummary.coreIn}
-                                    </span>
-                                    <span className="text-[11px] text-slate-400">銘柄</span>
-                                </div>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setWatchFilter('in')}
-                                className="text-left rounded-xl p-2.5 bg-teal-950/30 border border-teal-500/40 hover:border-teal-400 transition"
-                            >
-                                <div className="text-[11px] text-teal-200 font-semibold">✅ 打診買いライン内</div>
-                                <div className="flex items-baseline gap-1 mt-0.5">
-                                    <span className="text-xl font-extrabold text-teal-300 tabular-nums">
-                                        {watchSummary.probeIn}
-                                    </span>
-                                    <span className="text-[11px] text-slate-400">銘柄</span>
-                                </div>
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setWatchFilter('near')}
-                                className="text-left rounded-xl p-2.5 bg-amber-950/25 border border-amber-500/40 hover:border-amber-400 transition"
-                            >
-                                <div className="text-[11px] text-amber-200 font-semibold">👀 接近（5%以内）</div>
-                                <div className="flex items-baseline gap-1 mt-0.5">
-                                    <span className="text-xl font-extrabold text-amber-300 tabular-nums">
-                                        {watchSummary.near}
-                                    </span>
-                                    <span className="text-[11px] text-slate-400">銘柄</span>
-                                </div>
-                            </button>
-                        </div>
-                    </div>
-
-                    {!showAddWatch ? (
+            <div>
+                <div className="flex items-center gap-[clamp(10px,4vw,20px)] border-b border-line">
+                    {(
+                        [
+                            ['held', `保有 ${enrichedHeld.length}`],
+                            ['watch', `検討 ${enrichedWatch.length}`],
+                            ['recommended', `おすすめ ${enrichedRecommended.length}`],
+                            ['sync', '連携'],
+                        ] as [FinanceTab, string][]
+                    ).map(([id, label]) => (
+                        <button
+                            key={id}
+                            type="button"
+                            aria-pressed={activeTab === id}
+                            onClick={() => setActiveTab(id)}
+                            className={`-mb-px h-12 border-b-[3px] text-[15px] whitespace-nowrap ${
+                                activeTab === id ? 'border-foreground font-bold' : 'border-transparent text-sub'
+                            }`}
+                        >
+                            {label}
+                        </button>
+                    ))}
+                    {(activeTab === 'held' || isWatchTab) && (
                         <button
                             type="button"
-                            onClick={() => setShowAddWatch(true)}
-                            className="w-full rounded-2xl border border-teal-500/50 bg-gradient-to-r from-teal-950/60 to-slate-900/85 hover:from-teal-900/60 hover:to-slate-800/85 py-3.5 px-4 text-sm font-bold text-teal-200 hover:text-white transition shadow-md flex items-center justify-center gap-2"
+                            aria-label="絞り込む"
+                            aria-expanded={showFilters}
+                            onClick={() => setShowFilters((prev) => !prev)}
+                            className="-mr-2 ml-auto flex h-11 w-11 shrink-0 items-center justify-center rounded-full"
                         >
-                            <span>🌱</span>
-                            <span>＋ 購入検討銘柄を追加</span>
+                            <Icon name="filter" size={22} />
                         </button>
-                    ) : (
-                        <div className="card-glass rounded-2xl p-4 sm:p-5 flex flex-col gap-3 text-xs border-teal-500/40 shadow-lg">
-                            <div className="flex justify-between items-center pb-2 border-b border-slate-800">
-                                <h3 className="font-bold text-sm text-white">🌱 購入検討銘柄を追加（日本株／米国株）</h3>
-                                <button
-                                    type="button"
-                                    onClick={() => setShowAddWatch(false)}
-                                    className="text-slate-400 hover:text-white text-lg leading-none"
-                                >
-                                    ✕
-                                </button>
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-1.5 bg-slate-950 p-1 rounded-xl border border-slate-800">
-                                <button
-                                    type="button"
-                                    onClick={() => setAddMarket('JP')}
-                                    className={`py-1.5 text-xs rounded-lg transition ${
-                                        !addIsUS
-                                            ? 'font-bold bg-teal-600 text-white'
-                                            : 'font-medium text-slate-400 hover:text-white'
-                                    }`}
-                                >
-                                    🇯🇵 国内株式（円）
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setAddMarket('US')}
-                                    className={`py-1.5 text-xs rounded-lg transition ${
-                                        addIsUS
-                                            ? 'font-bold bg-sky-600 text-white'
-                                            : 'font-medium text-slate-400 hover:text-white'
-                                    }`}
-                                >
-                                    🇺🇸 米国株式（USD）
-                                </button>
-                            </div>
-
-                            <div>
-                                <label className="block text-slate-400 mb-1">
-                                    {addIsUS ? '米国株ティッカー（例: AAPL / VYM）' : '証券コード（4文字・例: 8306 / 130A）'}{' '}
-                                    <span className="text-rose-400">*</span>
-                                </label>
-                                <div className="flex gap-2">
-                                    <input
-                                        type="text"
-                                        value={addCode}
-                                        onChange={(e) => {
-                                            setAddCode(e.target.value);
-                                            const n = normalizeSymbolInput(e.target.value, addMarket);
-                                            if (n.isValid && n.market !== 'UNKNOWN') setAddMarket(n.market);
-                                        }}
-                                        placeholder="例: 8306 / 130A / AAPL / VYM"
-                                        className="w-full min-w-0 bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm uppercase outline-none focus:border-teal-500 tabular-nums"
-                                    />
-                                    <button
-                                        type="button"
-                                        disabled={lookupLoading}
-                                        onClick={handleLookupCode}
-                                        className="flex-shrink-0 bg-teal-600 hover:bg-teal-500 text-white font-bold px-3 rounded-xl transition disabled:opacity-50"
-                                    >
-                                        {lookupLoading ? '確認中…' : '銘柄を確認'}
-                                    </button>
-                                </div>
-                            </div>
-
-                            {lookupResult && (
-                                <div
-                                    className={`rounded-xl border p-3 flex flex-col gap-1 ${
-                                        lookupResult.found
-                                            ? 'border-teal-500/40 bg-teal-950/30'
-                                            : 'border-amber-500/40 bg-amber-950/25'
-                                    }`}
-                                >
-                                    {lookupResult.found ? (
-                                        <>
-                                            <div className="font-bold text-teal-100 text-sm">
-                                                ✅ {lookupResult.name || lookupResult.symbol}（{lookupResult.symbol}）
-                                            </div>
-                                            <div className="flex items-baseline gap-2 flex-wrap tabular-nums">
-                                                <span className="text-slate-400">現在株価</span>
-                                                <span className="text-lg font-extrabold text-white">
-                                                    {formatNativePrice(lookupResult.currentPrice, lookupResult.isUS)}
-                                                </span>
-                                                <span className="text-slate-300">
-                                                    （1年安値 {formatNativePrice(lookupResult.week52Low, lookupResult.isUS)} 〜 高値{' '}
-                                                    {formatNativePrice(lookupResult.week52High, lookupResult.isUS)}）
-                                                </span>
-                                            </div>
-                                        </>
-                                    ) : (
-                                        <div className="text-amber-200">
-                                            🔍 {lookupResult.error || '見つかりませんでした。銘柄名を手入力してそのまま登録できます。'}
-                                        </div>
-                                    )}
-                                </div>
-                            )}
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <div>
-                                    <label className="block text-slate-400 mb-1">表示名（銘柄名）</label>
-                                    <input
-                                        type="text"
-                                        value={addName}
-                                        onChange={(e) => setAddName(e.target.value)}
-                                        placeholder="例: 三菱UFJフィナンシャル・グループ"
-                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-teal-500"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-slate-400 mb-1">予定口座（任意）</label>
-                                    <input
-                                        type="text"
-                                        value={addAccount}
-                                        onChange={(e) => setAddAccount(e.target.value)}
-                                        placeholder="例: NISA成長投資枠"
-                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-teal-500"
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <div>
-                                    <label className="block text-slate-400 mb-1">業種（任意）</label>
-                                    <input
-                                        type="text"
-                                        list="finance-sector-options-add"
-                                        value={addSector}
-                                        onChange={(e) => setAddSector(e.target.value)}
-                                        placeholder="例: 銀行業"
-                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-teal-500"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="block text-slate-400 mb-1">撤退金額（{addUnitLabel}・任意）</label>
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={addExit}
-                                        onChange={(e) => setAddExit(e.target.value)}
-                                        placeholder="例: 1,400"
-                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-rose-500 tabular-nums"
-                                    />
-                                </div>
-                            </div>
-
-                            <div>
-                                <label className="block text-slate-300 font-semibold mb-1.5">
-                                    🏢 3階建て戦略の役割（複数選択OK・任意）
-                                </label>
-                                <FloorSelector value={addFloors} onChange={setAddFloors} />
-                            </div>
-
-                            <div className="rounded-xl border border-teal-500/40 bg-teal-950/20 p-2.5 flex flex-col gap-1.5">
-                                <div className="font-bold text-teal-300 flex items-center gap-1.5">
-                                    <span className="dot-probe" />
-                                    打診買いライン
-                                </div>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={addPl}
-                                        onChange={(e) => setAddPl(e.target.value)}
-                                        placeholder={`下限（${addUnitLabel}）`}
-                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-teal-500 tabular-nums"
-                                    />
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={addPh}
-                                        onChange={(e) => setAddPh(e.target.value)}
-                                        placeholder={`上限（${addUnitLabel}）`}
-                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-teal-500 tabular-nums"
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="rounded-xl border border-rose-500/40 bg-rose-950/20 p-2.5 flex flex-col gap-1.5">
-                                <div className="font-bold text-rose-300 flex items-center gap-1.5">
-                                    <span className="dot-core" />
-                                    本命ライン
-                                </div>
-                                <div className="grid grid-cols-2 gap-2">
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={addCl}
-                                        onChange={(e) => setAddCl(e.target.value)}
-                                        placeholder={`下限（${addUnitLabel}）`}
-                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-rose-500 tabular-nums"
-                                    />
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={addCh}
-                                        onChange={(e) => setAddCh(e.target.value)}
-                                        placeholder={`上限（${addUnitLabel}）`}
-                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-rose-500 tabular-nums"
-                                    />
-                                </div>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                                <div>
-                                    <label className="block text-slate-400 mb-1">
-                                        1株あたりの年間配当（{addUnitLabel}・任意）
-                                    </label>
-                                    <input
-                                        type="text"
-                                        inputMode="decimal"
-                                        value={addDiv}
-                                        onChange={(e) => setAddDiv(e.target.value)}
-                                        placeholder={addIsUS ? '例: 3.48' : '例: 64'}
-                                        className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-teal-500 tabular-nums"
-                                    />
-                                </div>
-                                <div className="rounded-xl bg-slate-950/70 border border-slate-800 p-2.5 text-[11px] leading-relaxed flex flex-col justify-center">
-                                    {addDivNum > 0 ? (
-                                        <>
-                                            <div className="text-slate-300">
-                                                今の株価:{' '}
-                                                <strong className="text-white">
-                                                    {addLookupPrice > 0 ? `${((addDivNum / addLookupPrice) * 100).toFixed(2)}%` : '—'}
-                                                </strong>
-                                            </div>
-                                            <div className="text-teal-300">
-                                                打診買い上限:{' '}
-                                                <strong>{addPEff ? `${((addDivNum / addPEff) * 100).toFixed(2)}%` : '—'}</strong>
-                                            </div>
-                                            <div className="text-rose-300">
-                                                本命上限:{' '}
-                                                <strong>{addCEff ? `${((addDivNum / addCEff) * 100).toFixed(2)}%` : '—'}</strong>
-                                            </div>
-                                        </>
-                                    ) : (
-                                        <span className="text-slate-500">💡 配当を入れると利回りが計算されます</span>
-                                    )}
-                                </div>
-                            </div>
-
-                            {lookupResult?.found && lookupResult.currentPrice > 0 && (
-                                <div className="rounded-xl bg-slate-950/60 border border-slate-800 px-3 pb-2.5 pt-1.5">
-                                    <div className="text-[11px] text-slate-400 mb-1">📊 入力中のライン位置</div>
-                                    <ZoneBar
-                                        isUS={lookupResult.isUS}
-                                        isPriceError={false}
-                                        currentPrice={lookupResult.currentPrice}
-                                        week52Low={lookupResult.week52Low}
-                                        week52High={lookupResult.week52High}
-                                        probeZone={{
-                                            low: parseOptionalPrice(addPl),
-                                            high: parseOptionalPrice(addPh),
-                                            effLow: parseOptionalPrice(addPl) ?? parseOptionalPrice(addPh),
-                                            effHigh: parseOptionalPrice(addPh) ?? parseOptionalPrice(addPl),
-                                            status: 'no_zone',
-                                            distancePct: null,
-                                            yieldAtHigh: null,
-                                            yieldAtLow: null,
-                                        }}
-                                        coreZone={{
-                                            low: parseOptionalPrice(addCl),
-                                            high: parseOptionalPrice(addCh),
-                                            effLow: parseOptionalPrice(addCl) ?? parseOptionalPrice(addCh),
-                                            effHigh: parseOptionalPrice(addCh) ?? parseOptionalPrice(addCl),
-                                            status: 'no_zone',
-                                            distancePct: null,
-                                            yieldAtHigh: null,
-                                            yieldAtLow: null,
-                                        }}
-                                    />
-                                </div>
-                            )}
-
-                            <div>
-                                <label className="block text-slate-400 mb-1">メモ（任意）</label>
-                                <textarea
-                                    rows={2}
-                                    value={addMemo}
-                                    onChange={(e) => setAddMemo(e.target.value)}
-                                    placeholder="例: 利回り3.5%を超えたら買う。"
-                                    className="w-full bg-slate-900 border border-slate-700 rounded-xl p-2.5 text-white text-sm outline-none focus:border-teal-500"
-                                />
-                            </div>
-
-                            {addErr && <p className="text-rose-300 font-semibold">⚠️ {addErr}</p>}
-
-                            <div className="flex gap-2 pt-1">
-                                <button
-                                    type="button"
-                                    disabled={addingWatch}
-                                    onClick={handleAddWatchSubmit}
-                                    className="flex-1 bg-teal-600 hover:bg-teal-500 text-white font-bold py-3 rounded-xl transition shadow-md disabled:opacity-50"
-                                >
-                                    {addingWatch ? '追加中…' : '購入検討へ追加する'}
-                                </button>
-                                <button
-                                    type="button"
-                                    onClick={() => setShowAddWatch(false)}
-                                    className="px-4 bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 font-semibold py-3 rounded-xl transition"
-                                >
-                                    閉じる
-                                </button>
-                            </div>
-
-                            <datalist id="finance-sector-options-add">
-                                {SECTOR_OPTIONS.map((sec) => (
-                                    <option key={sec} value={sec} />
-                                ))}
-                            </datalist>
-                        </div>
                     )}
+                </div>
 
-                    {/* 絞り込み・並び順 */}
-                    <div className="card-glass rounded-2xl p-3 flex flex-col gap-2 bg-slate-950/60 border-slate-800">
-                        <div className="flex flex-wrap justify-between items-center gap-2">
-                            <div className="flex gap-1.5 flex-wrap text-xs">
-                                {(
-                                    [
-                                        { id: 'all', label: 'すべて' },
-                                        { id: 'in', label: '🔥 ライン内' },
-                                        { id: 'near', label: '👀 接近（5%以内）' },
-                                        { id: 'none', label: 'ライン未設定' },
-                                    ] as Array<{ id: WatchFilter; label: string }>
-                                ).map((f) => (
-                                    <button
-                                        key={f.id}
-                                        type="button"
-                                        onClick={() => setWatchFilter(f.id)}
-                                        className={`px-2.5 py-1 rounded-lg text-xs transition ${
-                                            watchFilter === f.id
-                                                ? 'bg-teal-500 text-slate-950 font-bold'
-                                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                        }`}
-                                    >
-                                        {f.label}
-                                    </button>
-                                ))}
-                            </div>
-                            <label className="flex items-center gap-1.5 text-xs text-slate-400">
-                                並び順
-                                <select
-                                    value={watchSort}
-                                    onChange={(e) => setWatchSort(e.target.value as WatchSort)}
-                                    className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-white outline-none focus:border-teal-500"
-                                >
-                                    <option value="near">ラインに近い順</option>
-                                    <option value="yield">現在利回り順</option>
-                                    <option value="coreYield">本命ライン利回り順</option>
-                                    <option value="code">コード順</option>
-                                </select>
-                            </label>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-slate-800/60">
-                            <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                                <span className="text-[11px] text-slate-400 font-semibold mr-0.5">🏢 階層:</span>
-                                {(
-                                    [
-                                        { id: 'all', label: '全階層' },
-                                        { id: '1F', label: '🏛️ 1階' },
-                                        { id: '2F', label: '🚀 2階' },
-                                        { id: '3F', label: '🎁 3階' },
-                                        { id: 'unset', label: '未設定' },
-                                    ] as Array<{ id: FloorFilterValue; label: string }>
-                                ).map((b) => (
-                                    <button
-                                        key={b.id}
-                                        type="button"
-                                        onClick={() => setWatchFloorFilter(b.id)}
-                                        className={`px-2.5 py-1 rounded-lg text-xs transition ${
-                                            watchFloorFilter === b.id
-                                                ? 'bg-teal-500 text-slate-950 font-bold'
-                                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                        }`}
-                                    >
-                                        {b.label}
-                                    </button>
-                                ))}
-                            </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-slate-800/60">
-                            <div className="flex items-center gap-1.5 flex-wrap text-xs">
-                                <span className="text-[11px] text-slate-400 font-semibold mr-0.5">🌐 区分:</span>
-                                {(
-                                    [
-                                        { id: 'all', label: 'すべて' },
-                                        { id: 'jp', label: '🇯🇵 国内株' },
-                                        { id: 'foreign', label: '🌎 国外株（米国株）' },
-                                    ] as Array<{ id: MarketFilter; label: string }>
-                                ).map((m) => (
-                                    <button
-                                        key={m.id}
-                                        type="button"
-                                        onClick={() => setWatchMarketFilter(m.id)}
-                                        className={`px-2.5 py-1 rounded-lg text-xs transition ${
-                                            watchMarketFilter === m.id
-                                                ? 'bg-teal-500 text-slate-950 font-bold'
-                                                : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                                        }`}
-                                    >
-                                        {m.label}
-                                    </button>
-                                ))}
-                            </div>
-                            <div className="flex items-center gap-2">
-                                <span className="text-[11px] text-slate-400 tabular-nums">
-                                    {filteredWatch.length}件を表示
-                                </span>
-                                {hasActiveWatchFilters && (
-                                    <button
-                                        type="button"
-                                        onClick={resetWatchFilters}
-                                        className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-slate-700 text-teal-300 border border-teal-500/40 text-[11px] font-semibold transition"
-                                    >
-                                        絞り込みを解除
-                                    </button>
+                {(activeTab === 'held' || isWatchTab) && (
+                    <>
+                        {showFilters && (
+                            <div className="grid grid-cols-2 gap-3 pt-4">
+                                {isWatchTab ? (
+                                    <>
+                                        <FilterSelect
+                                            label="状態"
+                                            options={WATCH_FILTERS}
+                                            value={watchFilter}
+                                            onChange={setWatchFilter}
+                                        />
+                                        <FilterSelect
+                                            label="並び順"
+                                            options={WATCH_SORTS}
+                                            value={watchSort}
+                                            onChange={setWatchSort}
+                                        />
+                                        <FilterSelect
+                                            label="役割"
+                                            options={FLOOR_FILTERS}
+                                            value={watchFloorFilter}
+                                            onChange={setWatchFloorFilter}
+                                        />
+                                        <FilterSelect
+                                            label="市場"
+                                            options={MARKET_FILTERS}
+                                            value={watchMarketFilter}
+                                            onChange={setWatchMarketFilter}
+                                        />
+                                    </>
+                                ) : (
+                                    <>
+                                        <FilterSelect
+                                            label="状態"
+                                            options={HELD_FILTERS}
+                                            value={heldFilter}
+                                            onChange={setHeldFilter}
+                                        />
+                                        <FilterSelect
+                                            label="役割"
+                                            options={FLOOR_FILTERS}
+                                            value={heldFloorFilter}
+                                            onChange={setHeldFloorFilter}
+                                        />
+                                        <FilterSelect
+                                            label="市場"
+                                            options={MARKET_FILTERS}
+                                            value={heldMarketFilter}
+                                            onChange={setHeldMarketFilter}
+                                        />
+                                    </>
                                 )}
                             </div>
-                        </div>
-                    </div>
+                        )}
+                        {filters.isActive && filters.count > 0 && (
+                            <p className="flex items-center justify-between pt-2 text-sm">
+                                絞り込んで {filters.count}件を表示中
+                                <button type="button" onClick={filters.reset} className={TEXT_BUTTON}>
+                                    絞り込みをやめる
+                                </button>
+                            </p>
+                        )}
+                    </>
+                )}
 
-                    {enrichedWatch.length === 0 ? (
-                        <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/60 p-7 text-center text-xs text-slate-400 leading-relaxed">
-                            表示できる購入検討銘柄がありません。
-                            <br />
-                            「＋ 購入検討銘柄を追加」や「🔗 連携・管理」から登録・取り込みができます。
-                        </div>
-                    ) : filteredWatch.length === 0 ? (
-                        <div className="card-glass rounded-xl p-6 text-center text-slate-400 text-xs">
-                            選択した条件に合う購入検討銘柄がありません。
-                            <br />
+                {activeTab === 'held' &&
+                    (enrichedHeld.length === 0 ? (
+                        <Empty text="持っている株を登録すると、ここに並びます">
+                            <button type="button" onClick={() => openTrade('new')} className={BUTTON_MAIN}>
+                                銘柄を登録
+                            </button>
+                            <button type="button" onClick={() => setActiveTab('sync')} className={BUTTON_SUB}>
+                                スプレッドシートから取り込む
+                            </button>
+                        </Empty>
+                    ) : filteredHeld.length === 0 ? (
+                        noMatch
+                    ) : (
+                        renderGroups(filteredHeld)
+                    ))}
+
+                {isWatchTab && (
+                    <>
+                        {enrichedWatch.length === 0 ? (
+                            <Empty text="気になる銘柄と買いたい値段を入れると、買い時をお知らせします" />
+                        ) : filteredWatch.length === 0 ? (
+                            noMatch
+                        ) : watchSort === 'near' ? (
+                            renderGroups(filteredWatch)
+                        ) : (
+                            <div className="pt-2">{renderStocks(filteredWatch)}</div>
+                        )}
+                        <button
+                            type="button"
+                            onClick={() => setIsAddingWatch(true)}
+                            className={`${BUTTON_SUB} mt-5 w-full`}
+                        >
+                            検討する銘柄を追加
+                        </button>
+                    </>
+                )}
+
+                {activeTab === 'recommended' &&
+                    (enrichedRecommended.length === 0 ? (
+                        <Empty text="スプレッドシートのシート4を取り込むと、Geminiが見つけた候補がここに並びます">
+                            <button type="button" onClick={() => setActiveTab('sync')} className={BUTTON_SUB}>
+                                連携を開く
+                            </button>
+                        </Empty>
+                    ) : (
+                        <>
+                            <p className="pt-4 text-[13px] text-sub">
+                                Geminiが見つけた候補です。気になる銘柄は検討に移せます。
+                            </p>
+                            {renderStocks(enrichedRecommended)}
                             <button
                                 type="button"
-                                onClick={resetWatchFilters}
-                                className="mt-2 px-3 py-1.5 rounded-lg bg-teal-600 text-white font-semibold"
+                                onClick={async () => {
+                                    if (!confirm('おすすめの候補をすべて消しますか？')) return;
+                                    await onUpdatePortfolio({ ...portfolio, recommendedStocks: [] });
+                                    showToast('おすすめの候補を消しました');
+                                }}
+                                className="mt-3 min-h-11 text-sm font-bold text-alert"
                             >
-                                絞り込みを解除
+                                候補をすべて消す
                             </button>
-                        </div>
-                    ) : (
-                        <div className="flex flex-col gap-3.5">
-                            {filteredWatch.map((s) => (
-                                <StockCard
-                                    key={s.id}
-                                    stock={s}
-                                    onSaveEdit={handleSaveEdit}
-                                    onQuickSaveFloors={handleQuickSaveFloors}
-                                    onSaveMemo={handleSaveMemo}
-                                    onDelete={handleDelete}
-                                    onOpenBuyModal={(target, stockId) =>
-                                        setTradeModal({
-                                            open: true,
-                                            mode: 'existing',
-                                            selectedKey: `${target}:${stockId}`,
-                                        })
-                                    }
-                                    onOpenSellModal={() => {}}
-                                />
-                            ))}
-                        </div>
-                    )}
-                </section>
-            )}
+                        </>
+                    ))}
 
-            {/* TAB 3: おすすめ候補（シート4） */}
-            {activeTab === 'recommended' && (
-                <section className="flex flex-col gap-4">
-                    <div className="card-glass rounded-2xl p-4 sm:p-5 flex flex-col gap-3 shadow-lg border-amber-500/30">
-                        <div className="flex flex-wrap justify-between items-start gap-2.5">
-                            <div>
-                                <div className="flex items-center gap-2">
-                                    <span className="text-lg">✨</span>
-                                    <h2 className="font-bold text-base text-white">
-                                        おすすめ候補（シート4連動）
-                                    </h2>
-                                </div>
-                                <p className="text-xs text-slate-400 mt-1">
-                                    Geminiが見つけた候補銘柄 <strong className="text-white">{enrichedRecommended.length}</strong> 件
-                                </p>
-                            </div>
-                            <div className="flex items-center gap-1.5 flex-wrap">
-                                <button
-                                    type="button"
-                                    onClick={() => setActiveTab('sync')}
-                                    className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs px-3 py-2 rounded-xl transition shadow"
-                                >
-                                    📥 シート4を取り込む
-                                </button>
-                                {enrichedRecommended.length > 0 && (
-                                    <button
-                                        type="button"
-                                        onClick={async () => {
-                                            if (confirm('おすすめ候補の一覧をすべて空にしますか？')) {
-                                                await onUpdatePortfolio({ ...portfolio, recommendedStocks: [] });
-                                                showToast('おすすめ候補を空にしました');
-                                            }
-                                        }}
-                                        className="bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/40 font-semibold text-xs px-3 py-2 rounded-xl transition"
-                                    >
-                                        🗑️ 一覧を空にする
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                        <p className="text-[11px] text-slate-300 leading-relaxed bg-slate-950/60 p-2.5 rounded-xl border border-slate-800">
-                            💡 スプレッドシートのシート4に入った候補をここで一覧表示できます。`/stock-investment-committee`
-                            等で吟味して良さそうなものがあれば「🎯 購入検討へ移す」を押して検討リストに送れます。
-                        </p>
-                    </div>
+                {activeTab === 'sync' && (
+                    <GasSyncPanel
+                        gasConfig={portfolio.gasConfig || { webAppUrl: '', passphrase: '' }}
+                        heldCount={enrichedHeld.length}
+                        watchCount={enrichedWatch.length}
+                        recommendedCount={enrichedRecommended.length}
+                        onSaveConfig={(gasConfig) => onUpdatePortfolio({ ...portfolio, gasConfig })}
+                        onSyncSheets={onSyncGas}
+                        onPushSheets={onPushGas}
+                    />
+                )}
+            </div>
 
-                    {enrichedRecommended.length === 0 ? (
-                        <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/60 p-7 text-center text-xs text-slate-400 leading-relaxed">
-                            まだおすすめ候補が取り込まれていません。
-                            <br />
-                            「🔗 連携・管理」タブからシート4を取り込むとここに並びます。
-                        </div>
-                    ) : (
-                        <div className="flex flex-col gap-3.5">
-                            {enrichedRecommended.map((s) => (
-                                <StockCard
-                                    key={s.id}
-                                    stock={s}
-                                    onSaveEdit={handleSaveEdit}
-                                    onQuickSaveFloors={handleQuickSaveFloors}
-                                    onSaveMemo={handleSaveMemo}
-                                    onDelete={handleDelete}
-                                    onOpenBuyModal={() => {}}
-                                    onOpenSellModal={() => {}}
-                                    onMoveRecommendedToWatch={handleMoveRecommendedToWatch}
-                                />
-                            ))}
-                        </div>
-                    )}
-                </section>
-            )}
-
-            {/* TAB 4: 連携・管理 */}
-            {activeTab === 'sync' && (
-                <GasSyncPanel
-                    gasConfig={portfolio.gasConfig || { webAppUrl: '', passphrase: '' }}
-                    heldCount={enrichedHeld.length}
-                    watchCount={enrichedWatch.length}
-                    recommendedCount={enrichedRecommended.length}
-                    onSaveConfig={async (cfg) => {
-                        await onUpdatePortfolio({ ...portfolio, gasConfig: cfg });
-                    }}
-                    onSyncSheets={onSyncGas}
-                    onPushSheets={onPushGas}
+            {isAddingWatch && (
+                <AddWatchDialog
+                    watchStocks={portfolio.watchStocks || []}
+                    onAdd={handleAddWatch}
+                    onClose={() => setIsAddingWatch(false)}
                 />
             )}
 
-            {/* 取引・配当モーダル */}
             <TradeModal
                 state={tradeModal}
                 heldStocks={enrichedHeld}
@@ -1620,18 +763,9 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 isFxFallback={isFxFallback}
                 availableForStock={availableForStock}
                 onClose={() => setTradeModal((prev) => ({ ...prev, open: false }))}
-                onSubmitBuyExisting={async (params) => {
-                    const msg = await onTradeBuyExisting(params);
-                    showToast(msg);
-                }}
-                onSubmitSell={async (params) => {
-                    const msg = await onTradeSell(params);
-                    showToast(msg);
-                }}
-                onSubmitNew={async (params) => {
-                    const msg = await onTradeNew(params);
-                    showToast(msg);
-                }}
+                onSubmitBuyExisting={async (params) => showToast(await onTradeBuyExisting(params))}
+                onSubmitSell={async (params) => showToast(await onTradeSell(params))}
+                onSubmitNew={async (params) => showToast(await onTradeNew(params))}
             />
 
             <DividendModal
@@ -1640,10 +774,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
                 usdJpy={rate}
                 dividendSettings={dividendSettings}
                 onClose={() => setDividendModalOpen(false)}
-                onSubmit={async (params) => {
-                    const msg = await onRecordDividend(params);
-                    showToast(msg);
-                }}
+                onSubmit={async (params) => showToast(await onRecordDividend(params))}
             />
         </div>
     );

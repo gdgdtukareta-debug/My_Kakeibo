@@ -153,3 +153,43 @@ export function describeRecordDay(iso: string): string {
     const date = new Date(iso);
     return `${date.getDate()} ${WEEKDAYS[date.getDay()]}`;
 }
+
+export type ReserveMove = {
+    mode: 'deposit' | 'withdraw';
+    amount: number;
+    memo: string;
+    /** 入れるときのお金の出どころ。outside は3つの財布の外（ボーナスなど） */
+    source: 'outside' | 'investCash';
+};
+
+/** 備えを動かした後の残高。待機が減るのは、待機から移すときだけ */
+export function applyReserveMove(
+    move: ReserveMove,
+    current: { reserve: number; investCash: number }
+): { reserve: number; investCash: number } {
+    if (move.mode === 'withdraw') return { ...current, reserve: current.reserve - move.amount };
+    return {
+        reserve: current.reserve + move.amount,
+        investCash: move.source === 'investCash' ? current.investCash - move.amount : current.investCash,
+    };
+}
+
+/** 実行する前に、動かした後の状態か、実行できない理由を伝える */
+export function previewReserveMove(
+    move: ReserveMove,
+    current: { reserve: number; investCash: number; monthlyExpense: number }
+): { canSubmit: boolean; message: string } {
+    if (!Number.isFinite(move.amount) || move.amount <= 0) return { canSubmit: false, message: '' };
+    if (move.mode === 'withdraw' && move.amount > current.reserve) {
+        return { canSubmit: false, message: `備えの残高を超えています。${formatYen(current.reserve)}以下にしてください` };
+    }
+    if (move.mode === 'deposit' && move.source === 'investCash' && move.amount > current.investCash) {
+        return { canSubmit: false, message: `待機の残高を超えています。${formatYen(current.investCash)}以下にしてください` };
+    }
+    const next = applyReserveMove(move, current);
+    const months = reserveMonths(next.reserve, current.monthlyExpense);
+    const amountAndMonths = `${formatYen(next.reserve)}${months === null ? '' : `、${months.toFixed(1)}か月分`}`;
+    if (move.mode === 'withdraw') return { canSubmit: true, message: `残りは${amountAndMonths}になります` };
+    const cash = move.source === 'investCash' ? `。待機は${formatYen(next.investCash)}に減ります` : 'になります';
+    return { canSubmit: true, message: `備えは${amountAndMonths}${cash}` };
+}

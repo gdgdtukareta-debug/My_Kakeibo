@@ -515,7 +515,8 @@ export function formatNativePrice(v: number | null | undefined, isUS: boolean): 
 }
 
 export function formatJpy(v: number | null | undefined): string {
-    return '¥' + Math.round(Number(v) || 0).toLocaleString('ja-JP');
+    const n = Math.round(Number(v) || 0);
+    return `${n < 0 ? '−' : ''}¥${Math.abs(n).toLocaleString('ja-JP')}`;
 }
 
 export function formatPct(v: number | null | undefined, digits = 2): string {
