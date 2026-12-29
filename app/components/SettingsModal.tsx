@@ -67,6 +67,9 @@ type SettingsModalProps = {
     handleUpdateSettings: () => void;
     setIsSettingMode: (val: boolean) => void;
     setTacticsGuideType: (val: 'uncontrol' | 'control' | 'defense' | 'all' | null) => void;
+    userName: string;
+    onOpenHelp: () => void;
+    onLogout: () => void;
 };
 
 export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
@@ -118,6 +121,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
         handleUpdateSettings,
         setIsSettingMode,
         setTacticsGuideType,
+        userName,
+        onOpenHelp,
+        onLogout,
     } = props;
 
     const [movedNotice, setMovedNotice] = useState<string>('');
@@ -903,7 +909,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
                                             },
                                         ]);
                                     }}
-                                    className="text-[10px] bg-indigo-100 text-indigo-600 px-2 py-1 rounded font-bold"
+                                    className="text-[10px] bg-indigo-100 text-indigo-600 dark:bg-indigo-900/50 dark:text-indigo-300 px-2 py-1 rounded font-bold"
                                 >
                                     追加
                                 </button>
@@ -1027,6 +1033,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
                             )}
                         </div>
                     )}
+                </section>
+
+                <section>
+                    <h3 className="text-xs font-bold text-gray-500 mb-3 border-b border-gray-100 dark:border-gray-700 pb-1">
+                        使い方とアカウント
+                    </h3>
+                    <div className="flex gap-2">
+                        <button
+                            type="button"
+                            onClick={onOpenHelp}
+                            className="h-11 flex-1 rounded-full bg-field text-sm font-bold text-foreground"
+                        >
+                            使い方を見る
+                        </button>
+                        <button
+                            type="button"
+                            onClick={onLogout}
+                            className="h-11 flex-1 rounded-full bg-field text-sm font-bold text-foreground"
+                        >
+                            ログアウト
+                        </button>
+                    </div>
+                    {userName && <p className="mt-2 text-[13px] text-sub">{userName}さんでログイン中</p>}
                 </section>
 
                 <button

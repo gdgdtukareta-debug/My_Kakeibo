@@ -1,0 +1,155 @@
+import type { AppMode, DividendSettings, SurplusAction, Transaction } from '../app/types';
+
+/** 3つの財布 */
+export type WalletId = 'life' | 'free' | 'invest';
+/** 財布の外に置く「備え」（生活防衛資金）を含めた、お金の置き場所 */
+export type MoneyPlace = WalletId | 'reserve';
+
+export const WALLET_NAMES: Record<WalletId, string> = {
+    life: '生活費',
+    free: '特別費',
+    invest: '投資',
+};
+
+const CATEGORY_PLACES: Record<string, MoneyPlace> = {
+    特別支出: 'free',
+    コントロール: 'free',
+    プール金利用: 'free',
+    積立取崩: 'free',
+    投資: 'invest',
+    配当金: 'invest',
+    臨時収入: 'invest',
+    貯金: 'invest',
+    投資回収: 'invest',
+    生活防衛へ: 'reserve',
+    生活防衛利用: 'reserve',
+};
+
+/** 残高計算と同じく、特定の財布に属さないカテゴリはすべて生活費として扱う */
+export function placeOfCategory(category: string): MoneyPlace {
+    return CATEGORY_PLACES[category] ?? 'life';
+}
+
+// 保存データのカテゴリ名は変えず、画面に出す名前だけを読み替える
+const CATEGORY_LABELS: Record<string, string> = {
+    プール金利用: '取り置きを使う',
+    積立取崩: '積立から補充',
+    投資回収: '投信を回収',
+    生活防衛へ: '備えに入れる',
+    生活防衛利用: '備えを使う',
+};
+
+export function categoryLabel(category: string): string {
+    return CATEGORY_LABELS[category] ?? category;
+}
+
+/** 記録画面で財布ごとに選べるカテゴリ。備えの出し入れは資産画面だけで行う */
+export function walletCategories(wallet: WalletId, options: { isTactics: boolean; hasPool: boolean }): string[] {
+    if (wallet === 'life') {
+        return options.isTactics ? ['アンコントロール'] : ['食費', '日用品', '趣味', '仕事', 'その他'];
+    }
+    if (wallet === 'free') {
+        return [
+            options.isTactics ? 'コントロール' : '特別支出',
+            ...(options.hasPool ? ['プール金利用'] : []),
+            '積立取崩',
+        ];
+    }
+    return ['投資', '配当金', '臨時収入', '貯金', '投資回収'];
+}
+
+export type RecordRouting = {
+    appMode: AppMode;
+    dividendSettings: DividendSettings;
+    surplusAction: SurplusAction;
+    hasPool: boolean;
+};
+
+/** 記録ボタンの文言。handlePayment が実際に動かすお金と一致させること */
+export function recordActionLabel(category: string, routing: RecordRouting): string {
+    switch (category) {
+        case '特別支出':
+        case 'コントロール':
+            return '特別費から記録する';
+        case 'プール金利用':
+            return '取り置きから記録する';
+        case '積立取崩':
+            return '特別費に入れる';
+        case '投資':
+            return '待機から投資信託へ移す';
+        case '投資回収':
+            return '投資信託から待機へ戻す';
+        case '貯金':
+            return '待機から記録する';
+        case '配当金':
+            if (routing.dividendSettings.mode !== 'split') return '待機に入れる';
+            return routing.dividendSettings.otherTarget === 'defense'
+                ? '待機と備えに分けて入れる'
+                : '待機と取り置きに分けて入れる';
+        case '臨時収入':
+            return routing.appMode === 'technical' && routing.hasPool && routing.surplusAction === 'target'
+                ? '待機と取り置きに分けて入れる'
+                : '待機に入れる';
+        case '生活防衛へ':
+            return '備えに入れる';
+        case '生活防衛利用':
+            return '備えから記録する';
+        default:
+            return '生活費から記録する';
+    }
+}
+
+export function isIncoming(item: Pick<Transaction, 'category' | 'type'>): boolean {
+    return item.type === 'income' || ['臨時収入', '配当金', '投資回収', '積立取崩'].includes(item.category);
+}
+
+export function formatYen(amount: number): string {
+    return `${amount < 0 ? '−' : ''}¥${Math.abs(amount).toLocaleString('ja-JP')}`;
+}
+
+/** 幅の狭い場所用。10万以上は万・億に丸める（多く見せないよう切り捨て） */
+export function formatShortYen(amount: number): string {
+    const sign = amount < 0 ? '−' : '';
+    const abs = Math.abs(amount);
+    if (abs < 100_000) return sign + abs.toLocaleString('ja-JP');
+    const [unit, name] = abs < 100_000_000 ? [10_000, '万'] : [100_000_000, '億'];
+    const value = abs / unit;
+    const digits = value < 100 ? 1 : 0;
+    const factor = 10 ** digits;
+    return `${sign}${(Math.floor(value * factor) / factor).toFixed(digits)}${name}`;
+}
+
+/** 財布に残っている割合（0〜100）。予算がないときは、残高があれば満タンとする */
+export function walletLevel(balance: number, budget: number): number {
+    if (balance <= 0) return 0;
+    if (budget <= 0) return 100;
+    return Math.min(100, (balance / budget) * 100);
+}
+
+/** 備えが何か月分の支出にあたるか。小数第1位で切り捨て */
+export function reserveMonths(reserve: number, monthlyExpense: number): number | null {
+    if (monthlyExpense <= 0) return null;
+    return Math.floor((reserve / monthlyExpense) * 10) / 10;
+}
+
+const WEEKDAYS = ['日', '月', '火', '水', '木', '金', '土'];
+
+export function toDateInputValue(date: Date): string {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
+
+/** 日付欄の値（YYYY-MM-DD）を「今日 12/29」のように読みやすくする */
+export function describeInputDate(value: string, today: Date): string {
+    const [y, m, d] = value.split('-').map(Number);
+    if (!y || !m || !d) return '日付を選ぶ';
+    const yesterday = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1);
+    if (value === toDateInputValue(today)) return `今日 ${m}/${d}`;
+    if (value === toDateInputValue(yesterday)) return `昨日 ${m}/${d}`;
+    const weekday = WEEKDAYS[new Date(y, m - 1, d).getDay()];
+    return `${y === today.getFullYear() ? '' : `${y}/`}${m}/${d} ${weekday}`;
+}
+
+export function describeRecordDay(iso: string): string {
+    const date = new Date(iso);
+    return `${date.getDate()} ${WEEKDAYS[date.getDay()]}`;
+}

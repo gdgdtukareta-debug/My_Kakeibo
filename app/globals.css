@@ -1,28 +1,131 @@
 @import "tailwindcss";
 
+/* 端末の設定ではなく、アプリのテーマ設定（html の .dark）に従う */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+ * 色の役割
+ *   life    生活費 / free 特別費 / invest 投資   … 3つの財布
+ *   reserve 備え（生活防衛資金）                 … 財布の外
+ *   -soft 背景、-fill 残量、-strong ボタンと印、-on はその上の文字
+ */
 :root {
+  color-scheme: light;
+
   --background: #ffffff;
-  --foreground: #171717;
+  --foreground: #1b3550;
+  --sub: #566a7d;
+  --line: #dde5ec;
+  --field: #f3f6f9;
+  --action: #1b3550;
+  --action-on: #ffffff;
+  --alert: #c0392b;
+
+  --life-soft: #e8f2fc;
+  --life-fill: #bbdcf8;
+  --life-strong: #1f6fc0;
+  --life-on: #ffffff;
+
+  --free-soft: #fff1de;
+  --free-fill: #ffd7a3;
+  --free-strong: #f9962b;
+  --free-on: #1b3550;
+
+  --invest-soft: #e3f5ea;
+  --invest-fill: #b4e3c7;
+  --invest-strong: #1f8150;
+  --invest-on: #ffffff;
+
+  --reserve: #1b3550;
+  --reserve-on: #ffffff;
+  --reserve-track: #3a5672;
+  --reserve-fill: #8fb3d1;
+}
+
+.dark {
+  color-scheme: dark;
+
+  --background: #0f1d2b;
+  --foreground: #edf3f8;
+  --sub: #a3b5c6;
+  --line: #2a3d50;
+  --field: #1a2c3e;
+  --action: #edf3f8;
+  --action-on: #0f1d2b;
+  --alert: #ff9a8c;
+
+  --life-soft: #17324c;
+  --life-fill: #21578a;
+  --life-strong: #7cbdf8;
+  --life-on: #0f1d2b;
+
+  --free-soft: #38291a;
+  --free-fill: #7a4c16;
+  --free-strong: #ffb35c;
+  --free-on: #0f1d2b;
+
+  --invest-soft: #143326;
+  --invest-fill: #1c5c3e;
+  --invest-strong: #6fd69c;
+  --invest-on: #0f1d2b;
+
+  --reserve: #1d3850;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
+  --color-sub: var(--sub);
+  --color-line: var(--line);
+  --color-field: var(--field);
+  --color-action: var(--action);
+  --color-action-on: var(--action-on);
+  --color-alert: var(--alert);
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --color-life-soft: var(--life-soft);
+  --color-life-fill: var(--life-fill);
+  --color-life-strong: var(--life-strong);
+  --color-life-on: var(--life-on);
+
+  --color-free-soft: var(--free-soft);
+  --color-free-fill: var(--free-fill);
+  --color-free-strong: var(--free-strong);
+  --color-free-on: var(--free-on);
+
+  --color-invest-soft: var(--invest-soft);
+  --color-invest-fill: var(--invest-fill);
+  --color-invest-strong: var(--invest-strong);
+  --color-invest-on: var(--invest-on);
+
+  --color-reserve: var(--reserve);
+  --color-reserve-on: var(--reserve-on);
+  --color-reserve-track: var(--reserve-track);
+  --color-reserve-fill: var(--reserve-fill);
+
+  --font-sans: var(--font-figtree), var(--font-zen-kaku), "Hiragino Sans", "Yu Gothic UI", sans-serif;
+  /* 金額の font-mono も同じ書体にし、桁は tabular-nums でそろえる */
+  --font-mono: var(--font-figtree), var(--font-zen-kaku), "Hiragino Sans", "Yu Gothic UI", sans-serif;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-figtree), var(--font-zen-kaku), "Hiragino Sans", "Yu Gothic UI", sans-serif;
+}
+
+@layer base {
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--free-strong);
+    outline-offset: 2px;
+  }
+}
+
+.font-mono {
+  font-variant-numeric: tabular-nums;
 }
 
 /* ========== Finance (3階建て株管理) 用カスタムスタイル ========== */

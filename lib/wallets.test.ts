@@ -1,0 +1,113 @@
+import assert from 'node:assert/strict';
+import test, { describe } from 'node:test';
+
+import {
+    categoryLabel,
+    describeInputDate,
+    formatShortYen,
+    formatYen,
+    isIncoming,
+    placeOfCategory,
+    recordActionLabel,
+    reserveMonths,
+    toDateInputValue,
+    walletCategories,
+    walletLevel,
+    type RecordRouting,
+} from './wallets';
+
+const routing: RecordRouting = {
+    appMode: 'simple',
+    dividendSettings: { mode: 'invest100', investRatio: 50, otherTarget: 'target' },
+    surplusAction: 'invest',
+    hasPool: true,
+};
+
+describe('カテゴリと財布の対応', () => {
+    test('各財布に出すカテゴリは、すべてその財布に属する', () => {
+        for (const wallet of ['life', 'free', 'invest'] as const) {
+            for (const isTactics of [true, false]) {
+                for (const category of walletCategories(wallet, { isTactics, hasPool: true })) {
+                    assert.equal(placeOfCategory(category), wallet, category);
+                }
+            }
+        }
+    });
+
+    test('備えの出し入れは、どの財布のカテゴリにも出さない', () => {
+        const all = (['life', 'free', 'invest'] as const).flatMap((w) =>
+            walletCategories(w, { isTactics: false, hasPool: true })
+        );
+        assert.ok(!all.includes('生活防衛へ') && !all.includes('生活防衛利用'));
+        assert.equal(placeOfCategory('生活防衛へ'), 'reserve');
+    });
+
+    test('取り置きがないときは「取り置きを使う」を出さない', () => {
+        assert.deepEqual(walletCategories('free', { isTactics: false, hasPool: false }), ['特別支出', '積立取崩']);
+    });
+
+    test('知らないカテゴリは生活費として扱い、名前はそのまま出す', () => {
+        assert.equal(placeOfCategory('昔のカテゴリ'), 'life');
+        assert.equal(categoryLabel('昔のカテゴリ'), '昔のカテゴリ');
+    });
+});
+
+describe('記録ボタンの文言', () => {
+    test('配当金は配分の設定に合わせて変わる', () => {
+        const split = (otherTarget: 'target' | 'defense') =>
+            recordActionLabel('配当金', {
+                ...routing,
+                dividendSettings: { mode: 'split', investRatio: 50, otherTarget },
+            });
+        assert.equal(recordActionLabel('配当金', routing), '待機に入れる');
+        assert.equal(split('defense'), '待機と備えに分けて入れる');
+        assert.equal(split('target'), '待機と取り置きに分けて入れる');
+    });
+
+    test('臨時収入は、按分の条件がそろったときだけ分ける', () => {
+        const target: RecordRouting = { ...routing, appMode: 'technical', surplusAction: 'target' };
+        assert.equal(recordActionLabel('臨時収入', target), '待機と取り置きに分けて入れる');
+        assert.equal(recordActionLabel('臨時収入', { ...target, hasPool: false }), '待機に入れる');
+        assert.equal(recordActionLabel('臨時収入', { ...target, appMode: 'simple' }), '待機に入れる');
+    });
+});
+
+describe('金額・日付の表示', () => {
+    test('短い金額は切り捨てて、実際より多く見せない', () => {
+        assert.equal(formatShortYen(99_999), '99,999');
+        assert.equal(formatShortYen(100_000), '10.0万');
+        assert.equal(formatShortYen(799_999), '79.9万');
+        assert.equal(formatShortYen(1_295_000), '129万');
+        assert.equal(formatShortYen(12_345_678), '1234万');
+        assert.equal(formatShortYen(123_456_789), '1.2億');
+        assert.equal(formatShortYen(-1200), '−1,200');
+        assert.equal(formatYen(-1200), '−¥1,200');
+    });
+
+    test('残量は0〜100に収まる', () => {
+        assert.equal(walletLevel(-10, 100), 0);
+        assert.equal(walletLevel(50, 100), 50);
+        assert.equal(walletLevel(500, 100), 100);
+        assert.equal(walletLevel(500, 0), 100);
+    });
+
+    test('備えの月数', () => {
+        assert.equal(reserveMonths(186_000, 42_000), 4.4);
+        assert.equal(reserveMonths(186_000, 0), null);
+    });
+
+    test('日付の呼び方', () => {
+        const today = new Date(2027, 0, 1, 0, 30);
+        assert.equal(toDateInputValue(today), '2027-01-01');
+        assert.equal(describeInputDate('2027-01-01', today), '今日 1/1');
+        assert.equal(describeInputDate('2026-12-31', today), '昨日 12/31');
+        assert.equal(describeInputDate('2026-12-25', today), '2026/12/25 金');
+        assert.equal(describeInputDate('', today), '日付を選ぶ');
+    });
+
+    test('残高調整の「その他」は入金なら＋になる', () => {
+        assert.equal(isIncoming({ category: 'その他', type: 'income' }), true);
+        assert.equal(isIncoming({ category: 'その他', type: 'expense' }), false);
+        assert.equal(isIncoming({ category: '配当金' }), true);
+    });
+});
