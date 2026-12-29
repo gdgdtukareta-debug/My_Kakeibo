@@ -4,6 +4,8 @@ import { db, auth } from '../lib/firebase';
 import { doc, getDoc, updateDoc, setDoc } from 'firebase/firestore';
 import { signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged, User } from 'firebase/auth';
 import { SettingsModal, ResetValuesState } from './components/SettingsModal';
+import { BUTTON_SUB, Dialog } from './components/ui';
+import { AmountDialog } from './components/AmountDialog';
 import { EditTransactionModal } from './components/EditTransactionModal';
 import { FinanceView } from './components/finance/FinanceView';
 import { SyncMergeMode } from './components/finance/GasSyncPanel';
@@ -12,10 +14,15 @@ import { MonthlyBalances, SpendingBreakdown, SpendingItem } from './components/r
 import { RecentRecords } from './components/record/RecentRecords';
 import { RecordForm } from './components/record/RecordForm';
 import { WalletPicker, WalletSummary } from './components/record/WalletPicker';
+import { ReserveCard } from './components/wallets/ReserveCard';
+import { WalletsView } from './components/wallets/WalletsView';
 import {
+    ReserveMove,
     WalletId,
+    applyReserveMove,
     formatYen,
     placeOfCategory,
+    previewReserveMove,
     recordActionLabel,
     reserveMonths,
     toDateInputValue,
@@ -138,87 +145,71 @@ const DEFAULT_PORTFOLIO: PortfolioData = {
     cachedStockCostJpy: 0,
 };
 
-// --- Tactics Mode 定義コンテンツ ---
-const UncontrolContent = () => (
-    <div className="border-l-4 border-blue-500 pl-3">
-        <h4 className="font-bold text-blue-600 dark:text-blue-400 mb-1 text-sm flex items-center gap-2">
-            <span>🛡️</span> 1. 【義務】アンコントロール領域
-            <span className="text-[10px] bg-blue-100 text-blue-600 dark:bg-blue-900/50 dark:text-blue-300 px-1.5 py-0.5 rounded ml-auto">旧：生活費</span>
-        </h4>
-        <p className="font-bold text-gray-800 dark:text-gray-200 mb-1">
-            「自分の意思では金額も時期もコントロールできない出費」
-        </p>
-        <p className="mb-2 opacity-80">
-            払わないと社会生活や健康に即座に悪影響が出るもの。ここは予算をオーバーしても仕方がない「聖域」です。
-        </p>
-        <div className="bg-white dark:bg-gray-700/50 p-3 rounded-lg space-y-1">
-            <p><span className="font-bold text-blue-500">医療費・薬代</span>：急な体調不良はタイミングを選べません。定期の通院も健康維持のためには欠かせません。</p>
-            <p><span className="font-bold text-blue-500">会費</span>：組織に属する以上、強制徴収です。</p>
-            <p><span className="font-bold text-blue-500">冠婚葬祭</span>：避けることができません。</p>
-            <p><span className="font-bold text-blue-500">サブスク・QOL維持</span>：自動引き落としなど。</p>
-        </div>
-    </div>
-);
+// 設定や記録画面から開く説明
+const SPENDING_GUIDES = {
+    uncontrol: {
+        title: '義務（アンコントロール）',
+        lead: '自分では金額も時期も決められない出費です。予算を超えても仕方のないお金と考えます。',
+        color: 'bg-life-soft',
+        examples: [
+            ['医療費や薬代', '急な体調不良は時期を選べません。定期の通院も健康のために欠かせません。'],
+            ['会費', '組織に属しているかぎり、必ずかかります。'],
+            ['冠婚葬祭', '避けることができません。'],
+            ['サブスクなど', '自動の引き落としや、暮らしを保つための出費です。'],
+        ],
+    },
+    control: {
+        title: '裁量（コントロール）',
+        lead: '買うかどうかや金額を自分で決められる出費です。義務の出費が多かった月は、ここで調整します。',
+        color: 'bg-free-soft',
+        examples: [
+            ['飲みもの', '今月買うか、来月まで待つかを選べます。'],
+            ['家族や友人との外食', '行くかどうかを選べます。'],
+            ['趣味のもの', '自分の意思で決められます。'],
+            ['自分のおやつ', 'がまんすれば0円にできます。'],
+        ],
+    },
+} as const;
 
-const ControlContent = () => (
-    <div className="border-l-4 border-pink-500 pl-3">
-        <h4 className="font-bold text-pink-600 dark:text-pink-400 mb-1 text-sm flex items-center gap-2">
-            <span>🎮</span> 2. 【裁量】コントロール領域
-            <span className="text-[10px] bg-pink-100 text-pink-600 dark:bg-pink-900/50 dark:text-pink-300 px-1.5 py-0.5 rounded ml-auto">旧：特別費</span>
-        </h4>
-        <p className="font-bold text-gray-800 dark:text-gray-200 mb-1">
-            「買うか買わないか、あるいは金額を自分で決められる出費」
-        </p>
-        <p className="mb-2 opacity-80">
-            ここが調整弁です。「義務」の出費が多かった月は、ここを削って枠内に収めます。
-        </p>
-        <div className="bg-white dark:bg-gray-700/50 p-3 rounded-lg space-y-1">
-            <p><span className="font-bold text-pink-500">ジュース</span>：「今月買うか、来月まで我慢して水道水にするか」は選べます。</p>
-            <p><span className="font-bold text-pink-500">家族や友人との外食</span>：「行く・行かない」を選べます。</p>
-            <p><span className="font-bold text-pink-500">趣味のもの</span>：完全に自分の意思です。</p>
-            <p><span className="font-bold text-pink-500">自分だけのおやつ</span>：我慢すれば0円にできます。</p>
-        </div>
-    </div>
-);
+const SpendingGuide = ({ type }: { type: keyof typeof SPENDING_GUIDES }) => {
+    const guide = SPENDING_GUIDES[type];
+    return (
+        <section className={`rounded-[20px] p-4 ${guide.color}`}>
+            <h4 className="font-bold">{guide.title}</h4>
+            <p className="mt-1">{guide.lead}</p>
+            <dl className="mt-3 space-y-2">
+                {guide.examples.map(([name, description]) => (
+                    <div key={name}>
+                        <dt className="font-bold">{name}</dt>
+                        <dd>{description}</dd>
+                    </div>
+                ))}
+            </dl>
+        </section>
+    );
+};
 
 const DefenseFundContent = () => (
-    <div className="border-l-4 border-emerald-500 pl-3">
-        <h4 className="font-bold text-emerald-600 dark:text-emerald-400 mb-1 text-sm flex items-center gap-2">
-            <span>🏰</span> 3. 生活防衛資金
-            <span className="text-[10px] bg-emerald-100 text-emerald-600 dark:bg-emerald-900/50 dark:text-emerald-300 px-1.5 py-0.5 rounded ml-auto">守る現金</span>
-        </h4>
-        <p className="font-bold text-gray-800 dark:text-gray-200 mb-1">
-            「何かあっても生きていける心の安全装置」
-        </p>
-        <p className="mb-2 opacity-80">
-            病気やケガで働けなくなった時や、急な大型出費に備えるための現金です。投資に回すお金とは完全に分けて守ります。
-            <br />
-            <span className="text-[10px] opacity-70">※基準額 = (アンコントロール予算 + コントロール予算) / 月</span>
-        </p>
-        <div className="bg-white dark:bg-gray-700/50 p-3 rounded-lg space-y-2">
-            <div className="flex items-center gap-2">
-                <span className="text-lg">🛡️</span>
-                <div>
-                    <p className="font-bold text-emerald-600 dark:text-emerald-400 text-xs">Lv.1 安心ライン (3ヶ月分)</p>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400">一時的な休職や転職活動でも焦らずにいられる最低ライン。</p>
-                </div>
+    <div className="space-y-3 text-sm leading-relaxed text-foreground">
+        <p>病気やケガで働けなくなったときや、急な大きい出費に使う現金です。投資に回すお金とは分けて守ります。</p>
+        <dl className="space-y-3">
+            <div>
+                <dt className="font-bold">3か月分で「安心」</dt>
+                <dd>一時的な休職や転職のあいだも、焦らずに暮らせる目安です。</dd>
             </div>
-            <div className="flex items-center gap-2 border-t border-gray-100 dark:border-gray-600 pt-2">
-                <span className="text-lg">🏰</span>
-                <div>
-                    <p className="font-bold text-emerald-600 dark:text-emerald-400 text-xs">Lv.2 盤石ライン (6ヶ月分)</p>
-                    <p className="text-[10px] text-gray-500 dark:text-gray-400">長期療養や災害時でも生活水準を落とさず耐えられる鉄壁の守り。</p>
-                </div>
+            <div>
+                <dt className="font-bold">6か月分で「盤石」</dt>
+                <dd>長い療養や災害のときも、暮らしを大きく変えずに過ごせる目安です。</dd>
             </div>
-        </div>
+        </dl>
+        <p className="text-[13px] text-sub">1か月分は、生活費と特別費の毎月の予算を合わせた額です。</p>
     </div>
 );
 
-const TacticsGuide = ({ type }: { type: 'uncontrol' | 'control' | 'defense' | 'all' }) => (
-    <div className="bg-gray-50 dark:bg-gray-800/50 p-5 rounded-2xl text-xs text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 leading-relaxed space-y-6">
-        {(type === 'all' || type === 'uncontrol') && <UncontrolContent />}
-        {(type === 'all' || type === 'control') && <ControlContent />}
-        {(type === 'all' || type === 'defense') && <DefenseFundContent />}
+const TacticsGuide = ({ type }: { type: 'uncontrol' | 'control' | 'all' }) => (
+    <div className="space-y-3 text-sm leading-relaxed">
+        {type !== 'control' && <SpendingGuide type="uncontrol" />}
+        {type !== 'uncontrol' && <SpendingGuide type="control" />}
     </div>
 );
 
@@ -330,10 +321,6 @@ export default function Home() {
     const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
     const [withdrawAmount, setWithdrawAmount] = useState('');
 
-    // 新規モーダル：生活防衛資金入金・取崩 / 投資信託評価額更新
-    const [defenseModalMode, setDefenseModalMode] = useState<'deposit' | 'withdraw' | null>(null);
-    const [defenseModalAmount, setDefenseModalAmount] = useState('');
-    const [defenseModalMemo, setDefenseModalMemo] = useState('');
     const [isTrustModalOpen, setIsTrustModalOpen] = useState(false);
     const [trustValueInput, setTrustValueInput] = useState('');
 
@@ -996,7 +983,6 @@ export default function Home() {
     // 投資信託の現在評価額（手動設定がなければ累計元本と同額）
     const effectiveNisaTrustValue = nisaTrustValue !== null ? nisaTrustValue : nisaTrustCost;
     const totalAssetInvestment = stockSummary.valuation + effectiveNisaTrustValue;
-    const totalAssetProfit = stockSummary.profit + (effectiveNisaTrustValue - nisaTrustCost);
 
     // 株管理ナビゲーション用バッジ件数（保有株［買い増し対象］の到達件数 ＋ 購入検討の到達件数）
     const financeHitCount = useMemo(() => {
@@ -1205,45 +1191,48 @@ export default function Home() {
         }
     };
 
-    const handleDefenseModalSubmit = async () => {
-        if (!user || !defenseModalMode) return;
-        const rawAmount = Number(defenseModalAmount);
-        if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
-            alert('有効な金額を入力してください');
-            return;
-        }
-        const amount = Math.floor(rawAmount);
-        if (defenseModalMode === 'withdraw' && amount > defenseFund) {
-            alert('現在の生活防衛資金残高を超えています');
-            return;
+    // 画面が描き直されてから備えの位置まで動かす
+    const showReserve = () =>
+        requestAnimationFrame(() => document.getElementById('reserve')?.scrollIntoView({ block: 'center' }));
+
+    const handleReserveMove = async (move: ReserveMove): Promise<boolean> => {
+        if (!user) return false;
+        const { canSubmit, message } = previewReserveMove(move, {
+            reserve: defenseFund,
+            investCash,
+            monthlyExpense: monthlyBaseExpense,
+        });
+        if (!canSubmit) {
+            alert(message || '有効な金額を入力してください');
+            return false;
         }
 
         try {
             const docRef = doc(db, 'users', user.uid);
-            const nextDefense =
-                defenseModalMode === 'deposit' ? defenseFund + amount : defenseFund - amount;
+            const isDeposit = move.mode === 'deposit';
+            const isFromInvestCash = isDeposit && move.source === 'investCash';
+            const next = applyReserveMove(move, { reserve: defenseFund, investCash });
             const newRecord: Transaction = {
-                amount,
-                category: defenseModalMode === 'deposit' ? '生活防衛へ' : '生活防衛利用',
-                memo:
-                    defenseModalMemo.trim() ||
-                    (defenseModalMode === 'deposit' ? '生活防衛資金へ入金' : '生活防衛資金から利用'),
+                amount: move.amount,
+                category: isDeposit ? '生活防衛へ' : '生活防衛利用',
+                memo: move.memo.trim() || (isFromInvestCash ? '投資の待機から' : ''),
                 date: new Date().toISOString(),
-                type: defenseModalMode === 'deposit' ? 'transfer' : 'expense',
+                type: isDeposit ? 'transfer' : 'expense',
+                ...(isFromInvestCash ? { fundedFrom: 'investCash' as const } : {}),
             };
-            const newHistory = [...history, newRecord];
 
             await updateDoc(docRef, {
-                defense_fund_balance: nextDefense,
-                history: sanitizeForFirestore(newHistory),
+                defense_fund_balance: next.reserve,
+                ...(isFromInvestCash ? { invest_cash_balance: next.investCash } : {}),
+                history: sanitizeForFirestore([...history, newRecord]),
             });
-
-            setDefenseModalMode(null);
-            setDefenseModalAmount('');
-            setDefenseModalMemo('');
-            loadData();
+            // 読み込み中は画面全体が入れ替わるので、結果が見える位置に戻す
+            await loadData();
+            showReserve();
+            return true;
         } catch {
-            alert('生活防衛資金の更新に失敗しました');
+            alert('備えの更新に失敗しました');
+            return false;
         }
     };
 
@@ -1274,7 +1263,7 @@ export default function Home() {
         if (!user || !targetItem) return;
 
         const confirmPurchase = confirm(
-            `「${targetItem.name}」を取り崩しますか？\nプール金残高(${targetItem.currentAmount.toLocaleString()}円)を使用して支出を記録し、残高を0にリセットします。\n※特別費(コントロール)には影響しません。`
+            `取り置き「${targetItem.name}」の${targetItem.currentAmount.toLocaleString()}円を、全部使ったことにしますか？\n特別費の残高は減りません。`
         );
         if (!confirmPurchase) return;
 
@@ -1304,7 +1293,7 @@ export default function Home() {
 
             setTargetItem({ ...targetItem, currentAmount: 0 });
             loadData();
-            alert(`「${targetItem.name}」の取り崩しを記録しました。`);
+            alert(`取り置き「${targetItem.name}」を使った記録をつけました。`);
         } catch {
             alert('購入処理に失敗しました');
         }
@@ -1353,7 +1342,7 @@ export default function Home() {
             setIsWithdrawModalOpen(false);
             setWithdrawAmount('');
             loadData();
-            alert(`「${targetItem.name}」から ${amount.toLocaleString()}円 を取り崩しました。`);
+            alert(`取り置き「${targetItem.name}」から${amount.toLocaleString()}円を使った記録をつけました。`);
         } catch {
             alert('取り崩し処理に失敗しました');
         }
@@ -1488,8 +1477,10 @@ export default function Home() {
         else if (item.category === 'プール金利用') {
             if (currentTargetItem) currentTargetItem.currentAmount += item.amount;
         } else if (item.category === '貯金') nic += item.amount;
-        else if (item.category === '生活防衛へ') ndf = Math.max(0, ndf - item.amount);
-        else if (item.category === '生活防衛利用') ndf += item.amount;
+        else if (item.category === '生活防衛へ') {
+            ndf = Math.max(0, ndf - item.amount);
+            if (item.fundedFrom === 'investCash') nic += item.amount;
+        } else if (item.category === '生活防衛利用') ndf += item.amount;
         else if (item.category === '投資') {
             nic += item.amount;
             if (!item.stockSymbol) {
@@ -1595,8 +1586,10 @@ export default function Home() {
             else if (oldItem.category === 'プール金利用') {
                 if (currentTargetItem) currentTargetItem.currentAmount += oldItem.amount;
             } else if (oldItem.category === '貯金') nic += oldItem.amount;
-            else if (oldItem.category === '生活防衛へ') ndf = Math.max(0, ndf - oldItem.amount);
-            else if (oldItem.category === '生活防衛利用') ndf += oldItem.amount;
+            else if (oldItem.category === '生活防衛へ') {
+                ndf = Math.max(0, ndf - oldItem.amount);
+                if (oldItem.fundedFrom === 'investCash') nic += oldItem.amount;
+            } else if (oldItem.category === '生活防衛利用') ndf += oldItem.amount;
             else if (oldItem.category === '投資') {
                 nic += oldItem.amount;
                 if (!oldItem.stockSymbol) {
@@ -1631,6 +1624,8 @@ export default function Home() {
             }
 
             // 2. 新トランザクションの適用
+            const keepsInvestCashSource =
+                editForm.category === '生活防衛へ' && oldItem.fundedFrom === 'investCash';
             let isNewSplit = false;
             let newInvestAmt = newAmount;
             let newPoolAmt = 0;
@@ -1641,8 +1636,10 @@ export default function Home() {
             else if (editForm.category === 'プール金利用') {
                 if (currentTargetItem) currentTargetItem.currentAmount = Math.max(0, currentTargetItem.currentAmount - newAmount);
             } else if (editForm.category === '貯金') nic -= newAmount;
-            else if (editForm.category === '生活防衛へ') ndf += newAmount;
-            else if (editForm.category === '生活防衛利用') ndf = Math.max(0, ndf - newAmount);
+            else if (editForm.category === '生活防衛へ') {
+                ndf += newAmount;
+                if (keepsInvestCashSource) nic -= newAmount;
+            } else if (editForm.category === '生活防衛利用') ndf = Math.max(0, ndf - newAmount);
             else if (editForm.category === '投資') {
                 nic -= newAmount;
                 if (!oldItem.stockSymbol) {
@@ -1715,6 +1712,7 @@ export default function Home() {
                 date: updateDate.toISOString(),
                 type: newType,
                 stockSymbol: oldItem.stockSymbol,
+                ...(keepsInvestCashSource ? { fundedFrom: 'investCash' as const } : {}),
             };
 
             if (isNewSplit) {
@@ -1892,8 +1890,8 @@ export default function Home() {
         fetchBatchQuotes(nextPortfolio, false);
 
         return params.deductFromWallet
-            ? `✅ 「${boughtName}」を購入登録し、投資待機資金から ¥${costJpy.toLocaleString()} を差し引きました`
-            : `✅ 「${boughtName}」を保有銘柄に登録しました`;
+            ? `「${boughtName}」を買った記録をつけました。待機から ¥${costJpy.toLocaleString()} を支払いました`
+            : `「${boughtName}」を保有に追加しました`;
     };
 
     const handleTradeSell = async (params: {
@@ -1954,8 +1952,8 @@ export default function Home() {
         fetchBatchQuotes(nextPortfolio, false);
 
         return params.returnToWallet
-            ? `✅ 「${target.name}」を売却し、¥${proceedsJpy.toLocaleString()} を投資待機資金へ戻しました`
-            : `✅ 「${target.name}」の売却を記録しました`;
+            ? `「${target.name}」を売った記録をつけました。¥${proceedsJpy.toLocaleString()} を待機に戻しました`
+            : `「${target.name}」を売った記録をつけました`;
     };
 
     const handleTradeNew = async (params: {
@@ -2034,7 +2032,7 @@ export default function Home() {
         setHistory([...nextHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
         fetchBatchQuotes(nextPortfolio, false);
 
-        return `✅ 「${params.name}」を保有銘柄に追加しました`;
+        return `「${params.name}」を保有に追加しました`;
     };
 
     const handleRecordDividend = async (params: {
@@ -2113,7 +2111,7 @@ export default function Home() {
         setDefenseFund(nextDefenseFund);
         setHistory([...nextHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
 
-        return `💰 配当金 ¥${amt.toLocaleString()} を財布アプリに反映しました！`;
+        return `配当金 ¥${amt.toLocaleString()} を記録しました`;
     };
 
     const handleSyncGas = async (
@@ -2192,7 +2190,7 @@ export default function Home() {
         if (sheets.includes('recommended')) parts.push(`おすすめ ${(data.recommended || []).length}件`);
 
         return {
-            message: `取り込みが完了しました（${parts.join(' ／ ')}）。最新株価を自動で読み込みます！`,
+            message: `取り込みが完了しました（${parts.join(' ／ ')}）。最新の株価を読み込みます。`,
         };
     };
 
@@ -2269,100 +2267,18 @@ export default function Home() {
     };
 
     const currentCategories = isTacticsMode && appMode === 'technical' ? tacticsCategories : normalCategories;
-    const assetCategorySet = ['投資', '貯金', '配当金', '臨時収入', '生活防衛へ', '生活防衛利用', '投資回収', 'プール金利用'];
-    const assetHistory = history
-        .map((item, idx) => ({ item, idx }))
-        .filter(({ item }) => assetCategorySet.includes(item.category))
-        .slice(0, 5);
-    const cashAssetsTotal = defenseFund + investCash + (targetItem?.currentAmount || 0);
-    const totalAssetsSummary = cashAssetsTotal + totalAssetInvestment;
-
-    const renderHistoryRow = (item: (typeof history)[number], index: number) => {
-        const isPlus =
-            item.category === '臨時収入' ||
-            item.category === '配当金' ||
-            item.category === '投資回収' ||
-            item.category === '積立取崩';
-        return (
-            <div
-                key={index}
-                className="flex items-start justify-between border-b border-gray-50 dark:border-gray-700 pb-3 last:border-0"
-            >
-                <div className="flex-1">
-                    <div className="flex items-center gap-2 mb-1">
-                        <span
-                            className={`text-[8px] font-bold px-2 py-0.5 rounded-full uppercase ${
-                                ['投資', '貯金', '臨時収入'].includes(item.category)
-                                    ? 'bg-indigo-100 text-indigo-600 dark:bg-indigo-900 dark:text-indigo-300'
-                                    : ['配当金', '生活防衛へ', '生活防衛利用'].includes(item.category)
-                                    ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300'
-                                    : ['特別支出', 'コントロール', 'プール金利用'].includes(item.category)
-                                    ? 'bg-pink-100 text-pink-600 dark:bg-pink-900 dark:text-pink-300'
-                                    : item.category === '投資回収'
-                                    ? 'bg-gray-200 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
-                                    : item.category === '積立取崩'
-                                    ? 'bg-indigo-50 text-indigo-400 dark:bg-indigo-900/50 dark:text-indigo-300'
-                                    : 'bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300'
-                            }`}
-                        >
-                            {item.category}
-                        </span>
-                        <span className="text-[10px] text-gray-400 font-mono">
-                            {new Date(item.date).toLocaleDateString()}
-                        </span>
-                    </div>
-                    <div className="flex items-baseline gap-2">
-                        <span
-                            className={`text-sm font-mono font-bold ${
-                                isPlus ? 'text-green-500' : 'text-gray-700 dark:text-gray-200'
-                            }`}
-                        >
-                            {isPlus ? '+' : ''}¥{item.amount.toLocaleString()}
-                        </span>
-                        {item.type === 'transfer' && (
-                            <span className="text-[8px] text-indigo-400 bg-indigo-50 dark:bg-indigo-900/50 px-1 rounded">
-                                振替
-                            </span>
-                        )}
-                        {item.isSplit && (
-                            <span className="text-[8px] text-amber-500 bg-amber-50 dark:bg-amber-900/50 px-1 rounded border border-amber-200 dark:border-amber-700">
-                                按分済
-                            </span>
-                        )}
-                    </div>
-                    {item.memo && <p className="text-[10px] text-gray-400 mt-0.5">{item.memo}</p>}
-                </div>
-                <div className="flex gap-2">
-                    <button
-                        onClick={() => startEdit(index)}
-                        className="text-gray-300 hover:text-blue-500 transition-colors p-2"
-                    >
-                        <svg className="w-3 h-3" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24"><path d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z" strokeLinecap="round" strokeLinejoin="round"/></svg>
-                    </button>
-                    <button
-                        onClick={() => deleteItem(index)}
-                        className="text-gray-300 hover:text-red-400 transition-colors p-2"
-                    >
-                        <span className="text-[10px] font-bold">×</span>
-                    </button>
-                </div>
-            </div>
-        );
-    };
-
-    const monthlyBaseExpense =
-        (livingBudgetMode === 'daily' ? dailyBudget * 30 : monthlyLivingBudget) + monthlySavingTarget;
-    const defenseFundLine1 = monthlyBaseExpense * 3;
-    const defenseFundLine2 = monthlyBaseExpense * 6;
-    const defenseStatus =
-        defenseFundLine2 > 0
-            ? defenseFund >= defenseFundLine2
-                ? 2
-                : defenseFund >= defenseFundLine1
-                ? 1
-                : 0
-            : 0;
-    const defensePct = defenseFundLine2 > 0 ? Math.round((defenseFund / defenseFundLine2) * 100) : 0;
+    const monthlyLiving = livingBudgetMode === 'daily' ? dailyBudget * 30 : monthlyLivingBudget;
+    const monthlyBaseExpense = monthlyLiving + monthlySavingTarget;
+    // 給料日に余りが移る先（loadData の addToSurplusDestination と同じ条件）
+    const surplusDestination =
+        appMode === 'technical' && surplusAction === 'defense'
+            ? '備え'
+            : appMode === 'technical' && surplusAction === 'target' && targetItem
+            ? '取り置き'
+            : '投資の待機';
+    const freeSpent = history
+        .filter((item) => item.category === '特別支出' || item.category === 'コントロール')
+        .reduce((sum, item) => sum + item.amount, 0);
 
     const isTactics = isTacticsMode && appMode === 'technical';
     const selectedPlace = placeOfCategory(category);
@@ -2409,8 +2325,6 @@ export default function Home() {
     ];
     const reserveInMonths = reserveMonths(defenseFund, monthlyBaseExpense);
 
-    const isTargetReached = targetItem && targetItem.targetAmount > 0 && targetItem.currentAmount >= targetItem.targetAmount;
-
     if (authLoading) {
         return (
             <div role="status" className="min-h-screen flex items-center justify-center bg-background text-sm text-sub">
@@ -2421,36 +2335,27 @@ export default function Home() {
 
     if (!user) {
         return (
-            <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-gray-900 text-gray-800 dark:text-white p-4">
-                <div className="bg-white dark:bg-gray-800 p-8 rounded-3xl shadow-xl max-w-sm w-full text-center border border-gray-100 dark:border-gray-700">
-                    <div className="mb-6">
-                        <h1 className="text-2xl font-bold tracking-tight mb-1">3つの財布</h1>
-                        <p className="text-xs text-gray-400 font-mono tracking-widest uppercase">Financial Partner</p>
-                    </div>
-                    <p className="text-sm text-gray-500 dark:text-gray-400 mb-8">
-                        ログインして家計簿・資産管理データを同期しましょう。
-                    </p>
-                    <button
-                        onClick={handleLogin}
-                        className="w-full flex items-center justify-center gap-3 bg-white dark:bg-gray-700 border border-gray-200 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-600 text-gray-700 dark:text-white py-3 px-4 rounded-xl transition-all shadow-sm font-bold text-sm mb-8"
-                    >
-                        <svg className="w-5 h-5" viewBox="0 0 24 24">
+            <main className="mx-auto min-h-screen max-w-sm bg-background px-5 py-12 text-foreground">
+                <h1 className="text-[28px] font-bold">3つの財布</h1>
+                <p className="mt-1 text-sm text-sub">生活費・特別費・投資に分けて、残りを見ながら使う家計簿です。</p>
+                <button
+                    type="button"
+                    onClick={handleLogin}
+                    className={`${BUTTON_SUB} mt-6 flex w-full items-center justify-center gap-3`}
+                >
+                        <svg aria-hidden="true" className="h-5 w-5" viewBox="0 0 24 24">
                             <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4" />
                             <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853" />
                             <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05" />
                             <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335" />
                         </svg>
-                        Googleでログイン
-                    </button>
-
-                    <div className="text-left border-t border-gray-100 dark:border-gray-700 pt-6 mt-6">
-                        <h3 className="text-xs font-bold text-gray-400 dark:text-gray-500 mb-3 tracking-widest uppercase">
-                            First Time Guide
-                        </h3>
-                        <HelpGuide />
-                    </div>
-                </div>
-            </div>
+                    Googleでログイン
+                </button>
+                <section className="mt-10 border-t border-line pt-6">
+                    <h2 className="mb-4 text-base font-bold">使い方</h2>
+                    <HelpGuide />
+                </section>
+            </main>
         );
     }
 
@@ -2493,220 +2398,62 @@ export default function Home() {
 
                 {/* Modals */}
                 {isHelpModalOpen && (
-                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 w-full max-w-sm border border-gray-100 dark:border-gray-700 max-h-[80vh] overflow-y-auto">
-                            <div className="flex justify-between items-center mb-4">
-                                <h3 className="text-sm font-bold text-gray-700 dark:text-gray-200 flex items-center gap-2">
-                                    <span className="text-lg">📖</span> 使い方ガイド
-                                </h3>
-                                <button onClick={() => setIsHelpModalOpen(false)} className="text-gray-400 hover:text-gray-600">
-                                    ✕
-                                </button>
-                            </div>
-                            <HelpGuide />
-                        </div>
-                    </div>
+                    <Dialog title="使い方" onClose={() => setIsHelpModalOpen(false)}>
+                        <HelpGuide />
+                    </Dialog>
                 )}
 
                 {tacticsGuideType !== null && (
-                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 w-full max-w-sm border border-gray-100 dark:border-gray-700 max-h-[80vh] overflow-y-auto">
-                            <div className="flex justify-between items-center mb-4">
-                                <h3 className="text-sm font-bold text-gray-700 dark:text-gray-200 flex items-center gap-2">
-                                    {tacticsGuideType === 'defense' ? (
-                                        <>
-                                            <span className="text-lg">🏰</span> 生活防衛資金
-                                        </>
-                                    ) : (
-                                        <>
-                                            <span className="text-lg">⚔️</span> Tactics Mode 定義
-                                        </>
-                                    )}
-                                </h3>
-                                <button onClick={() => setTacticsGuideType(null)} className="text-gray-400 hover:text-gray-600">
-                                    ✕
-                                </button>
-                            </div>
+                    <Dialog
+                        title={tacticsGuideType === 'defense' ? '備えの目安' : '義務と裁量の分け方'}
+                        onClose={() => setTacticsGuideType(null)}
+                    >
+                        {tacticsGuideType === 'defense' ? (
+                            <DefenseFundContent />
+                        ) : (
                             <TacticsGuide type={tacticsGuideType} />
-                        </div>
-                    </div>
+                        )}
+                    </Dialog>
                 )}
 
                 {isRecoverModalOpen && (
-                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 w-full max-w-sm border border-gray-100 dark:border-gray-700">
-                            <h3 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 mb-4 flex items-center gap-2">
-                                <span className="text-lg">♻️</span> 投資信託からの回収
-                            </h3>
-                            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
-                                投資信託から投資待機資金へ資金を戻します。（個別株の売却は「📈 株管理」から行えます）
-                                <br />
-                                <span className="text-[10px] opacity-70">
-                                    ※現在の投資信託残高: ¥{effectiveNisaTrustValue.toLocaleString()}
-                                </span>
-                            </p>
-                            <div className="space-y-3">
-                                <div>
-                                    <label className="text-[10px] text-gray-400 block mb-1">回収金額</label>
-                                    <input
-                                        type="number"
-                                        className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded text-sm font-mono"
-                                        value={recoverAmount}
-                                        onChange={(e) => setRecoverAmount(e.target.value)}
-                                        placeholder="0"
-                                    />
-                                </div>
-                                <div className="flex gap-2 mt-4 pt-2 border-t border-gray-100 dark:border-gray-700">
-                                    <button
-                                        onClick={() => setIsRecoverModalOpen(false)}
-                                        className="flex-1 py-2 text-xs font-bold text-gray-500 bg-gray-100 dark:bg-gray-700 dark:text-gray-300 rounded-lg"
-                                    >
-                                        キャンセル
-                                    </button>
-                                    <button
-                                        onClick={handleRecover}
-                                        className="flex-1 py-2 text-xs font-bold text-white bg-indigo-600 rounded-lg shadow-lg"
-                                    >
-                                        回収実行
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                )}
-
-                {defenseModalMode !== null && (
-                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 w-full max-w-sm border border-gray-100 dark:border-gray-700">
-                            <h3 className="text-sm font-bold text-emerald-600 dark:text-emerald-400 mb-3 flex items-center gap-2">
-                                <span className="text-lg">🏰</span>
-                                {defenseModalMode === 'deposit' ? '生活防衛資金へ入金' : '生活防衛資金を取り崩す'}
-                            </h3>
-                            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
-                                現在の残高: ¥{defenseFund.toLocaleString()}
-                            </p>
-                            <div className="space-y-3">
-                                <div>
-                                    <label className="text-[10px] text-gray-400 block mb-1">金額</label>
-                                    <input
-                                        type="number"
-                                        className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded text-sm font-mono"
-                                        value={defenseModalAmount}
-                                        onChange={(e) => setDefenseModalAmount(e.target.value)}
-                                        placeholder="0"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="text-[10px] text-gray-400 block mb-1">メモ（任意）</label>
-                                    <input
-                                        type="text"
-                                        className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded text-xs"
-                                        value={defenseModalMemo}
-                                        onChange={(e) => setDefenseModalMemo(e.target.value)}
-                                        placeholder="例: ボーナスから / 急な修理費"
-                                    />
-                                </div>
-                                <div className="flex gap-2 mt-4 pt-2 border-t border-gray-100 dark:border-gray-700">
-                                    <button
-                                        onClick={() => setDefenseModalMode(null)}
-                                        className="flex-1 py-2 text-xs font-bold text-gray-500 bg-gray-100 dark:bg-gray-700 dark:text-gray-300 rounded-lg"
-                                    >
-                                        キャンセル
-                                    </button>
-                                    <button
-                                        onClick={handleDefenseModalSubmit}
-                                        className="flex-1 py-2 text-xs font-bold text-white bg-emerald-600 rounded-lg shadow-lg"
-                                    >
-                                        実行する
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                    <AmountDialog
+                        title="投資信託から待機へ戻す"
+                        description={`いまの投資信託は${formatYen(effectiveNisaTrustValue)}です。株を売ったときは「株」の画面で記録します。`}
+                        label="戻す金額"
+                        value={recoverAmount}
+                        onChange={setRecoverAmount}
+                        submitLabel="待機へ戻す"
+                        onSubmit={handleRecover}
+                        onClose={() => setIsRecoverModalOpen(false)}
+                    />
                 )}
 
                 {isTrustModalOpen && (
-                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 w-full max-w-sm border border-gray-100 dark:border-gray-700">
-                            <h3 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 mb-3 flex items-center gap-2">
-                                <span className="text-lg">🌱</span> 投資信託（NISA）の評価額を更新
-                            </h3>
-                            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4 leading-relaxed">
-                                累計積立元本: ¥{nisaTrustCost.toLocaleString()}
-                                <br />
-                                証券口座に表示されている現在の評価額を入力できます（空欄にすると元本と同額に戻ります）。
-                            </p>
-                            <div className="space-y-3">
-                                <div>
-                                    <label className="text-[10px] text-gray-400 block mb-1">現在の評価額（円）</label>
-                                    <input
-                                        type="number"
-                                        className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded text-sm font-mono"
-                                        value={trustValueInput}
-                                        onChange={(e) => setTrustValueInput(e.target.value)}
-                                        placeholder={String(nisaTrustCost)}
-                                    />
-                                </div>
-                                <div className="flex gap-2 mt-4 pt-2 border-t border-gray-100 dark:border-gray-700">
-                                    <button
-                                        onClick={() => setIsTrustModalOpen(false)}
-                                        className="flex-1 py-2 text-xs font-bold text-gray-500 bg-gray-100 dark:bg-gray-700 dark:text-gray-300 rounded-lg"
-                                    >
-                                        キャンセル
-                                    </button>
-                                    <button
-                                        onClick={handleSaveTrustValue}
-                                        className="flex-1 py-2 text-xs font-bold text-white bg-indigo-600 rounded-lg shadow-lg"
-                                    >
-                                        保存する
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                    <AmountDialog
+                        title="投資信託の評価額を更新"
+                        description={`積み立てた元本は${formatYen(nisaTrustCost)}です。証券口座に出ている、いまの評価額を入れてください。空欄にすると元本と同じ額になります。`}
+                        label="いまの評価額"
+                        value={trustValueInput}
+                        onChange={setTrustValueInput}
+                        placeholder={String(nisaTrustCost)}
+                        submitLabel="保存する"
+                        onSubmit={handleSaveTrustValue}
+                        onClose={() => setIsTrustModalOpen(false)}
+                    />
                 )}
 
                 {isWithdrawModalOpen && targetItem && (
-                    <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-                        <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 w-full max-w-sm border border-gray-100 dark:border-gray-700">
-                            <h3 className="text-sm font-bold text-pink-600 dark:text-pink-400 mb-4 flex items-center gap-2">
-                                <span className="text-lg">💸</span> プール金の取り崩し
-                            </h3>
-                            <p className="text-xs text-gray-500 dark:text-gray-400 mb-4">
-                                「{targetItem.name}」から指定した金額を取り崩して特別費に充当します。
-                                <br />
-                                <span className="text-[10px] opacity-70">
-                                    ※現在の積立額: ¥{targetItem.currentAmount.toLocaleString()}
-                                </span>
-                            </p>
-                            <div className="space-y-3">
-                                <div>
-                                    <label className="text-[10px] text-gray-400 block mb-1">取崩金額</label>
-                                    <input
-                                        type="number"
-                                        className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded text-sm font-mono"
-                                        value={withdrawAmount}
-                                        onChange={(e) => setWithdrawAmount(e.target.value)}
-                                        placeholder="0"
-                                    />
-                                </div>
-                                <div className="flex gap-2 mt-4 pt-2 border-t border-gray-100 dark:border-gray-700">
-                                    <button
-                                        onClick={() => setIsWithdrawModalOpen(false)}
-                                        className="flex-1 py-2 text-xs font-bold text-gray-500 bg-gray-100 dark:bg-gray-700 dark:text-gray-300 rounded-lg"
-                                    >
-                                        キャンセル
-                                    </button>
-                                    <button
-                                        onClick={handlePartialWithdraw}
-                                        className="flex-1 py-2 text-xs font-bold text-white bg-pink-500 rounded-lg shadow-lg"
-                                    >
-                                        実行
-                                    </button>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
+                    <AmountDialog
+                        title={`取り置き「${targetItem.name}」から使う`}
+                        description={`いま${formatYen(targetItem.currentAmount)}あります。特別費の残高は減りません。`}
+                        label="使う金額"
+                        value={withdrawAmount}
+                        onChange={setWithdrawAmount}
+                        submitLabel="記録する"
+                        onSubmit={handlePartialWithdraw}
+                        onClose={() => setIsWithdrawModalOpen(false)}
+                    />
                 )}
 
                 {isEditModalOpen && (
@@ -2797,298 +2544,58 @@ export default function Home() {
                         onPushGas={handlePushGas}
                     />
                 ) : activeView === 'assets' ? (
-                    <div className="space-y-5 animate-fade-in-up">
-                        {/* 1. 総資産サマリーカード */}
-                        <div className="bg-white dark:bg-gray-800 p-5 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700">
-                            <div className="flex items-center justify-between mb-1">
-                                <p className="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest">
-                                    🏦 貯金・投資の合計資産
-                                </p>
-                                <span className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/40 px-2 py-0.5 rounded-full">
-                                    資産ビュー
-                                </span>
-                            </div>
-                            <p className="text-3xl font-mono font-bold text-gray-800 dark:text-white tracking-tight">
-                                ¥{totalAssetsSummary.toLocaleString()}
-                            </p>
-                            <div className="grid grid-cols-2 gap-3 mt-4 pt-3 border-t border-gray-100 dark:border-gray-700 text-xs">
-                                <div>
-                                    <p className="text-[10px] text-gray-400 dark:text-gray-500">現金系（防衛・待機・プール）</p>
-                                    <p className="text-sm font-mono font-bold text-gray-700 dark:text-gray-200 mt-0.5">
-                                        ¥{cashAssetsTotal.toLocaleString()}
-                                    </p>
-                                </div>
-                                <div className="pl-3 border-l border-gray-100 dark:border-gray-700">
-                                    <p className="text-[10px] text-gray-400 dark:text-gray-500">運用資産（株・投信）</p>
-                                    <p className="text-sm font-mono font-bold text-indigo-600 dark:text-indigo-400 mt-0.5">
-                                        ¥{totalAssetInvestment.toLocaleString()}
-                                    </p>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* 2. 投資カード（統合版） */}
-                        <div className="bg-gradient-to-r from-indigo-600 to-violet-600 p-5 rounded-3xl shadow-lg text-white relative overflow-hidden">
-                            <div className="absolute opacity-10 top-[-20px] left-[-20px] w-32 h-32 bg-white rounded-full blur-2xl" />
-                            <div className="relative z-10">
-                                <div className="flex items-center justify-between mb-2.5 opacity-90">
-                                    <p className="text-[10px] font-bold uppercase tracking-widest">投資（待機・資産）</p>
-                                    <button
-                                        onClick={() => setActiveView('finance')}
-                                        className="text-[10px] bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded-full font-bold transition"
-                                    >
-                                        📈 株管理へ →
-                                    </button>
-                                </div>
-
-                                <div className="flex divide-x divide-white/20">
-                                    <div className="pr-3 flex-1">
-                                        <p className="text-[9px] opacity-80 mb-0.5">投資待機資金</p>
-                                        <p className="text-lg font-mono font-bold">¥{investCash.toLocaleString()}</p>
-                                        <p className="text-[10px] text-amber-200 font-bold mt-0.5 tabular-nums">
-                                            株に使える: ¥{availableForStock.toLocaleString()}
-                                        </p>
-                                        {nisaReserved > 0 && (
-                                            <span className="inline-block mt-1 text-[9px] bg-black/25 px-1.5 py-0.5 rounded">
-                                                NISA予約 ¥{nisaReserved.toLocaleString()}
-                                            </span>
-                                        )}
-                                    </div>
-                                    <div className="pl-3 flex-1">
-                                        <div className="flex justify-between items-start">
-                                            <p className="text-[9px] opacity-80 mb-0.5">投資 (資産合計)</p>
-                                            <button
-                                                onClick={() => setIsRecoverModalOpen(true)}
-                                                className="bg-white/20 hover:bg-white hover:text-indigo-600 text-white rounded p-1 transition-colors shadow-sm"
-                                                title="投資信託から回収"
-                                            >
-                                                <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M21.5 2v6h-6M2.5 22v-6h6M2 11.5a10 10 0 0 1 18.8-4.3M22 12.5a10 10 0 0 1-18.8 4.2"/></svg>
-                                            </button>
-                                        </div>
-                                        <p className="text-lg font-mono font-bold">
-                                            ¥{totalAssetInvestment.toLocaleString()}
-                                        </p>
-                                        <p
-                                            className={`text-[10px] font-bold mt-0.5 tabular-nums ${
-                                                totalAssetProfit >= 0 ? 'text-emerald-200' : 'text-rose-200'
-                                            }`}
-                                        >
-                                            損益: {totalAssetProfit >= 0 ? '+' : ''}¥{totalAssetProfit.toLocaleString()}
-                                        </p>
-                                    </div>
-                                </div>
-
-                                <div className="mt-3 pt-2.5 border-t border-white/15 space-y-1.5 text-[10px]">
-                                    <div
-                                        onClick={() => setActiveView('finance')}
-                                        className="flex justify-between items-center cursor-pointer hover:bg-white/10 rounded px-1.5 py-0.5 transition"
-                                    >
-                                        <span>📈 個別株（{portfolio.heldStocks.length}銘柄）</span>
-                                        <span className="font-mono font-bold">
-                                            ¥{stockSummary.valuation.toLocaleString()} (
-                                            {stockSummary.profit >= 0 ? '+' : ''}¥{stockSummary.profit.toLocaleString()})
-                                        </span>
-                                    </div>
-                                    <div className="flex justify-between items-center px-1.5 py-0.5">
-                                        <span>🌱 投資信託 (NISA)</span>
-                                        <div className="flex items-center gap-1.5">
-                                            <span className="font-mono font-bold">
-                                                ¥{effectiveNisaTrustValue.toLocaleString()}
-                                                <span className="opacity-75 font-normal ml-1">
-                                                    (元本¥{nisaTrustCost.toLocaleString()})
-                                                </span>
-                                            </span>
-                                            <button
-                                                type="button"
-                                                onClick={() => {
-                                                    setTrustValueInput(
-                                                        nisaTrustValue !== null ? String(nisaTrustValue) : ''
-                                                    );
-                                                    setIsTrustModalOpen(true);
-                                                }}
-                                                className="bg-white/20 hover:bg-white/30 px-1.5 py-0.5 rounded text-[9px] font-bold"
-                                                title="評価額を更新"
-                                            >
-                                                ✏️
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* 3. 生活防衛資金カード */}
-                        <div className="bg-gradient-to-r from-emerald-600 to-teal-600 p-4 rounded-3xl shadow-md text-white relative overflow-hidden">
-                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                                <div>
-                                    <div className="flex items-center gap-2 mb-1">
-                                        <p className="text-[11px] font-bold uppercase tracking-wider">🏰 生活防衛資金（守る現金）</p>
-                                        {defenseStatus > 0 && (
-                                            <span className="bg-white/20 px-2 py-0.5 rounded text-[10px] font-bold">
-                                                {defenseStatus === 2 ? '🏰 盤石 (6ヶ月+)' : '🛡️ 安心 (3ヶ月+)'}
-                                            </span>
-                                        )}
-                                        <button
-                                            type="button"
-                                            onClick={() => setTacticsGuideType('defense')}
-                                            className="bg-white/20 hover:bg-white/30 p-1 rounded-full transition"
-                                        >
-                                            <svg xmlns="http://www.w3.org/2000/svg" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                                        </button>
-                                    </div>
-                                    <p className="text-2xl font-mono font-bold">¥{defenseFund.toLocaleString()}</p>
-                                </div>
-
-                                <div className="flex gap-2">
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setDefenseModalMode('deposit');
-                                            setDefenseModalAmount('');
-                                            setDefenseModalMemo('');
-                                        }}
-                                        className="px-3 py-2 rounded-xl bg-white text-emerald-700 font-bold text-xs shadow hover:bg-emerald-50 transition"
-                                    >
-                                        ＋ 入金
-                                    </button>
-                                    <button
-                                        type="button"
-                                        onClick={() => {
-                                            setDefenseModalMode('withdraw');
-                                            setDefenseModalAmount('');
-                                            setDefenseModalMemo('');
-                                        }}
-                                        className="px-3 py-2 rounded-xl bg-white/20 hover:bg-white/30 text-white font-bold text-xs border border-white/25 transition"
-                                    >
-                                        取り崩す
-                                    </button>
-                                </div>
-                            </div>
-
-                            <div className="mt-3 pt-2.5 border-t border-white/15">
-                                <div className="flex justify-between text-[10px] opacity-85 mb-1 font-mono">
-                                    <span>Life Defense Fund (目標6ヶ月: ¥{defenseFundLine2.toLocaleString()})</span>
-                                    <span>{defensePct}%</span>
-                                </div>
-                                <div className="w-full bg-black/20 rounded-full h-2 overflow-hidden relative">
-                                    <div className="absolute top-0 bottom-0 w-0.5 bg-white/60 z-20" style={{ left: '50%' }} />
-                                    <div
-                                        className={`h-full rounded-full transition-all duration-700 ${
-                                            defenseStatus === 2
-                                                ? 'bg-lime-300'
-                                                : defenseStatus === 1
-                                                ? 'bg-yellow-300'
-                                                : 'bg-white/70'
-                                        }`}
-                                        style={{ width: `${Math.min(defensePct, 100)}%` }}
-                                    />
-                                </div>
-                            </div>
-                        </div>
-
-                        {/* 4. プール金（Target枠）カード */}
-                        {appMode === 'technical' && targetItem && (surplusAction === 'target' || targetItem.currentAmount > 0) ? (
-                            <div
-                                className={`p-4 rounded-2xl shadow-sm text-white relative overflow-hidden transition-all duration-500 ${
-                                    isTargetReached
-                                        ? 'bg-gradient-to-r from-yellow-400 to-orange-500 ring-4 ring-yellow-200 dark:ring-yellow-900'
-                                        : 'bg-gradient-to-r from-pink-500 to-rose-500'
-                                }`}
-                            >
-                                <div className="absolute opacity-10 top-[-10px] right-[-10px] w-24 h-24 bg-white rounded-full blur-xl" />
-                                <div className="relative z-10">
-                                    <div className="flex justify-between items-center mb-1">
-                                        <p className="text-[10px] font-bold uppercase tracking-widest opacity-90">
-                                            {isTargetReached ? 'Goal Reached! 🎉' : '🎁 プール金 (欲しい物・不定期出費)'}
-                                        </p>
-                                        <span className="text-[10px] font-bold bg-white/20 px-2 py-0.5 rounded">
-                                            {targetItem.targetAmount > 0
-                                                ? Math.round((targetItem.currentAmount / targetItem.targetAmount) * 100)
-                                                : 0}
-                                            %
-                                        </span>
-                                    </div>
-                                    <h3 className="text-lg font-bold mb-2">{targetItem.name}</h3>
-                                    <div className="flex justify-between items-end text-xs font-mono mb-2">
-                                        <span className="text-xl font-bold">
-                                            ¥{targetItem.currentAmount.toLocaleString()}
-                                        </span>
-                                        <span className="opacity-70">/ ¥{targetItem.targetAmount.toLocaleString()}</span>
-                                    </div>
-                                    <div className="w-full bg-black/20 rounded-full h-2 overflow-hidden mb-2">
-                                        <div
-                                            className={`h-full bg-white transition-all duration-1000 ${
-                                                isTargetReached ? 'animate-pulse' : ''
-                                            }`}
-                                            style={{
-                                                width:
-                                                    targetItem.targetAmount > 0
-                                                        ? `${Math.min(
-                                                              (targetItem.currentAmount / targetItem.targetAmount) * 100,
-                                                              100
-                                                          )}%`
-                                                        : '100%',
-                                            }}
-                                        />
-                                    </div>
-
-                                    {targetItem.currentAmount > 0 ? (
-                                        <div className="flex gap-2 mt-3">
-                                            <button
-                                                onClick={() => setIsWithdrawModalOpen(true)}
-                                                className="flex-1 py-2 bg-white/20 hover:bg-white/30 text-white font-bold text-xs rounded-lg shadow-sm transition-colors backdrop-blur-sm border border-white/20"
-                                            >
-                                                💸 一部取崩
-                                            </button>
-                                            <button
-                                                onClick={handlePurchaseTarget}
-                                                className="flex-[2] py-2 bg-white text-orange-600 font-bold text-xs rounded-lg shadow-md hover:bg-gray-100 transition-transform active:scale-95"
-                                            >
-                                                🎁 GET! (全額)
-                                            </button>
-                                        </div>
-                                    ) : (
-                                        <p className="text-[9px] opacity-70 mt-1 text-right">
-                                            余剰金・臨時収入・配当金から積立できます
-                                        </p>
-                                    )}
-                                </div>
-                            </div>
-                        ) : (
-                            <div className="bg-white dark:bg-gray-800 p-4 rounded-2xl shadow-sm border border-dashed border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3">
-                                <div>
-                                    <p className="text-xs font-bold text-gray-700 dark:text-gray-200">
-                                        🎁 プール金（目的別の積立枠）
-                                    </p>
-                                    <p className="text-[11px] text-gray-400 dark:text-gray-500 mt-0.5">
-                                        設定画面から目標（旅行・家電など）を作ると、余剰金をここに貯められます。
-                                    </p>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={() => setIsSettingMode(true)}
-                                    className="shrink-0 px-3 py-1.5 rounded-xl bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-xs font-bold text-gray-600 dark:text-gray-200 transition"
-                                >
-                                    ⚙️ 設定へ
-                                </button>
-                            </div>
-                        )}
-
-                        {/* 5. 資産関連の直近履歴 */}
-                        <div className="bg-white dark:bg-gray-800 p-5 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700">
-                            <h3 className="text-[10px] font-bold text-gray-400 dark:text-gray-500 mb-4 uppercase tracking-widest">
-                                資産・貯金・投資の履歴（直近5件）
-                            </h3>
-                            <div className="space-y-4">
-                                {assetHistory.map(({ item, idx }) => renderHistoryRow(item, idx))}
-                                {assetHistory.length === 0 && (
-                                    <p className="text-center text-xs text-gray-300 py-4">
-                                        まだ資産・投資に関する履歴はありません
-                                    </p>
-                                )}
-                            </div>
-                        </div>
-                    </div>
+                    <WalletsView
+                        monthly={{
+                            life: monthlyLiving,
+                            free: monthlySavingTarget,
+                            invest: monthlyInvestmentTarget,
+                            reserve: monthlyDefenseTarget,
+                        }}
+                        life={{
+                            balance,
+                            allowance: livingAllowance,
+                            isDaily: livingBudgetMode === 'daily',
+                        }}
+                        free={{ balance: savings, budget: monthlySavingTarget, spent: freeSpent }}
+                        surplusDestination={surplusDestination}
+                        pool={
+                            targetItem &&
+                            (targetItem.currentAmount > 0 || (appMode === 'technical' && surplusAction === 'target'))
+                                ? targetItem
+                                : null
+                        }
+                        onOpenPoolSettings={appMode === 'technical' ? () => setIsSettingMode(true) : undefined}
+                        onUsePartOfPool={() => setIsWithdrawModalOpen(true)}
+                        onUseWholePool={handlePurchaseTarget}
+                        invest={{
+                            stock: stockSummary.valuation,
+                            stockCount: portfolio.heldStocks.length,
+                            stockProfit: stockSummary.profit,
+                            trust: effectiveNisaTrustValue,
+                            trustProfit: effectiveNisaTrustValue - nisaTrustCost,
+                            cash: investCash,
+                            cashForStock: availableForStock,
+                            reservedForTrust: nisaReserved,
+                        }}
+                        onOpenStocks={() => {
+                            setActiveView('finance');
+                            window.scrollTo({ top: 0 });
+                        }}
+                        onUpdateTrustValue={() => {
+                            setTrustValueInput(nisaTrustValue !== null ? String(nisaTrustValue) : '');
+                            setIsTrustModalOpen(true);
+                        }}
+                        onRecoverTrust={() => setIsRecoverModalOpen(true)}
+                        savedTotal={defenseFund + investCash + (targetItem?.currentAmount || 0) + totalAssetInvestment}
+                    >
+                        <ReserveCard
+                            reserve={defenseFund}
+                            investCash={investCash}
+                            monthlyExpense={monthlyBaseExpense}
+                            onMove={handleReserveMove}
+                            onOpenGuide={() => setTacticsGuideType('defense')}
+                        />
+                    </WalletsView>
                 ) : (
                     <div className="grid grid-cols-1 gap-7 md:grid-cols-2 md:gap-12">
                         <div>
@@ -3101,7 +2608,7 @@ export default function Home() {
                                 type="button"
                                 onClick={() => {
                                     setActiveView('assets');
-                                    window.scrollTo({ top: 0 });
+                                    showReserve();
                                 }}
                                 className="mt-2 flex h-11 w-full items-center gap-2 rounded-xl px-0.5"
                             >
@@ -3159,7 +2666,7 @@ export default function Home() {
                         {(
                             [
                                 { id: 'kakeibo', icon: 'pen', label: '記録' },
-                                { id: 'assets', icon: 'wallet', label: '資産' },
+                                { id: 'assets', icon: 'wallet', label: '財布の中' },
                                 { id: 'finance', icon: 'floors', label: '株' },
                             ] as { id: typeof activeView; icon: IconName; label: string }[]
                         ).map((tab) => (

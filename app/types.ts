@@ -8,6 +8,8 @@ export type Transaction = {
     investAmount?: number;
     poolAmount?: number;
     defenseAmount?: number;
+    /** 備えに入れたお金を投資の待機から移したとき。編集・削除で待機に戻すために残す */
+    fundedFrom?: 'investCash';
     stockSymbol?: string;
 };
 
