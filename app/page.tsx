@@ -77,10 +77,9 @@ const isHolidayOrWeekend = (d: Date) => {
 
 const getActualPayday = (year: number, month: number, paydaySetting: number) => {
     const safePayday = Math.max(1, Math.min(31, Math.floor(Number(paydaySetting) || 25)));
-    let date = new Date(year, month, safePayday);
-    if (date.getMonth() !== month) {
-        date = new Date(year, month + 1, 0);
-    }
+    // month は前後の年にはみ出して渡される（1月の前月は -1、12月の翌月は 12）
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    const date = new Date(year, month, Math.min(safePayday, lastDay));
     while (isHolidayOrWeekend(date)) {
         date.setDate(date.getDate() - 1);
     }
