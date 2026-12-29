@@ -113,6 +113,17 @@ body {
   font-family: var(--font-figtree), var(--font-zen-kaku), "Hiragino Sans", "Yu Gothic UI", sans-serif;
 }
 
+@layer base {
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 3px solid var(--free-strong);
+    outline-offset: 2px;
+  }
+}
+
 .font-mono {
   font-variant-numeric: tabular-nums;
 }

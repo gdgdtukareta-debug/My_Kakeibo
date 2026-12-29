@@ -3,12 +3,25 @@ import React, { useState, useEffect, useMemo, useSyncExternalStore } from 'react
 import { db, auth } from '../lib/firebase';
 import { doc, getDoc, updateDoc, setDoc } from 'firebase/firestore';
 import { signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged, User } from 'firebase/auth';
-import { Chart as ChartJS, ArcElement, Tooltip, Legend } from 'chart.js';
-import { Pie } from 'react-chartjs-2';
 import { SettingsModal, ResetValuesState } from './components/SettingsModal';
 import { EditTransactionModal } from './components/EditTransactionModal';
 import { FinanceView } from './components/finance/FinanceView';
 import { SyncMergeMode } from './components/finance/GasSyncPanel';
+import { Icon, IconName } from './components/icons';
+import { MonthlyBalances, SpendingBreakdown, SpendingItem } from './components/record/MonthlySections';
+import { RecentRecords } from './components/record/RecentRecords';
+import { RecordForm } from './components/record/RecordForm';
+import { WalletPicker, WalletSummary } from './components/record/WalletPicker';
+import {
+    WalletId,
+    formatYen,
+    placeOfCategory,
+    recordActionLabel,
+    reserveMonths,
+    toDateInputValue,
+    walletCategories,
+    walletLevel,
+} from '@/lib/wallets';
 import { getSystemDark, readStoredTheme, storeTheme, subscribeSystemDark } from '@/lib/theme';
 import {
     AppMode,
@@ -43,8 +56,6 @@ import {
     sanitizeForFirestore,
 } from '../lib/financeUtils';
 
-ChartJS.register(ArcElement, Tooltip, Legend);
-
 // --- 休日・祝日判定と給料日計算ロジック ---
 let fetchedHolidays: string[] = [];
 
@@ -78,14 +89,24 @@ const isHolidayOrWeekend = (d: Date) => {
 
 const getActualPayday = (year: number, month: number, paydaySetting: number) => {
     const safePayday = Math.max(1, Math.min(31, Math.floor(Number(paydaySetting) || 25)));
-    let date = new Date(year, month, safePayday);
-    if (date.getMonth() !== month) {
-        date = new Date(year, month + 1, 0);
-    }
+    // month は前後の年にはみ出して渡される（1月の前月は -1、12月の翌月は 12）
+    const lastDay = new Date(year, month + 1, 0).getDate();
+    const date = new Date(year, month, Math.min(safePayday, lastDay));
     while (isHolidayOrWeekend(date)) {
         date.setDate(date.getDate() - 1);
     }
     return date;
+};
+
+/** 次の給料日までの日数。給料日当日は、翌月の給料日まで数える */
+const daysUntilPayday = (paydaySetting: number) => {
+    const now = new Date();
+    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    let next = getActualPayday(now.getFullYear(), now.getMonth(), paydaySetting);
+    if (next.getTime() <= today.getTime()) {
+        next = getActualPayday(now.getFullYear(), now.getMonth() + 1, paydaySetting);
+    }
+    return Math.round((next.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
 };
 
 const NON_REGULAR_CATEGORIES = [
@@ -202,36 +223,32 @@ const TacticsGuide = ({ type }: { type: 'uncontrol' | 'control' | 'defense' | 'a
 );
 
 const HelpGuide = () => (
-    <div className="bg-gray-50 dark:bg-gray-800/50 p-5 rounded-2xl text-xs text-gray-600 dark:text-gray-300 border border-gray-200 dark:border-gray-700 leading-relaxed space-y-6">
+    <div className="text-sm text-foreground leading-relaxed space-y-5">
         <div>
-            <h4 className="font-bold text-indigo-600 dark:text-indigo-400 mb-2 flex items-center gap-2 text-sm">
-                <span className="text-lg">👛</span> 3つの財布とは？
+            <h4 className="font-bold text-sm mb-2">
+                3つの財布とは
             </h4>
-            <p>お金を「使う目的」に合わせて分けて管理する方法です。</p>
-            <ul className="mt-2 space-y-1 list-disc list-inside text-gray-500 dark:text-gray-400 pl-1">
-                <li><span className="font-bold text-blue-500">生活費</span>：食費や日用品など、日々消えていくお金。</li>
-                <li><span className="font-bold text-pink-500">特別費</span>：旅行や家電、冠婚葬祭など、人生を豊かにするお金。</li>
-                <li><span className="font-bold text-emerald-500">生活防衛資金</span>：いざという時に備えて手をつけない守りのお金。</li>
-                <li><span className="font-bold text-indigo-500">投資待機・資産</span>：NISA積立や個別株で増やすお金。</li>
+            <p>お金を「使う目的」に合わせて3つに分け、残りを見ながら使う方法です。</p>
+            <ul className="mt-2 space-y-1 list-disc list-inside pl-1">
+                <li><span className="font-bold">生活費</span>：食費や日用品など、日々消えていくお金。</li>
+                <li><span className="font-bold">特別費</span>：趣味や外食、旅行など、自由に使えるお金。</li>
+                <li><span className="font-bold">投資</span>：株や投資信託と、それを買うための待機資金。</li>
             </ul>
-        </div>
-        <div>
-            <h4 className="font-bold text-gray-700 dark:text-gray-200 mb-2 flex items-center gap-2">
-                <span className="bg-gray-200 dark:bg-gray-700 w-5 h-5 rounded-full flex items-center justify-center text-[10px]">1</span>
-                株管理（Finance）とも自動連動
-            </h4>
-            <p className="mb-1">
-                上の切り替えボタンから「📈 株管理」を開いて株を売買・配当金登録すると、投資待機資金と資産額が自動で更新されます。
+            <p className="mt-2">
+                <span className="font-bold">備え</span>（生活防衛資金）は、病気や失業など万が一のためのお金です。3つの財布とは別に守ります。
             </p>
         </div>
         <div>
-            <h4 className="font-bold text-gray-700 dark:text-gray-200 mb-2 flex items-center gap-2">
-                <span className="bg-gray-200 dark:bg-gray-700 w-5 h-5 rounded-full flex items-center justify-center text-[10px]">2</span>
-                使ったお金を入力
-            </h4>
-            <p>
-                <span className="font-bold">「カテゴリ」</span>を選んで、金額を入力して<span className="bg-blue-600 text-white px-1 py-0.5 rounded text-[10px]">決定</span>を押すだけ。
-            </p>
+            <h4 className="font-bold text-sm mb-2">使ったお金を記録する</h4>
+            <p>使った財布を選び、金額とカテゴリを入れて、下の大きなボタンを押します。</p>
+        </div>
+        <div>
+            <h4 className="font-bold text-sm mb-2">記録を直す・消す</h4>
+            <p>「最近の記録」の行を押すと、内容の変更と削除ができます。</p>
+        </div>
+        <div>
+            <h4 className="font-bold text-sm mb-2">株を記録する</h4>
+            <p>画面下の「株」で売買や配当金を登録すると、投資の待機資金と資産額も自動で更新されます。</p>
         </div>
     </div>
 );
@@ -240,7 +257,6 @@ export default function Home() {
     const [user, setUser] = useState<User | null>(null);
     const [authLoading, setAuthLoading] = useState(true);
     const [activeView, setActiveView] = useState<'kakeibo' | 'assets' | 'finance'>('kakeibo');
-    const [showMoreCategories, setShowMoreCategories] = useState(false);
 
     const [appMode, setAppMode] = useState<AppMode>('simple');
     const [totalMonthlyIncome, setTotalMonthlyIncome] = useState(0);
@@ -266,7 +282,8 @@ export default function Home() {
     const [nisaTrustCost, setNisaTrustCost] = useState(0);
     const [nisaTrustValue, setNisaTrustValue] = useState<number | null>(null);
     const [investStock, setInvestStock] = useState(0);
-    const [totalSpent, setTotalSpent] = useState(0);
+    // 生活費の残高のもとになった予算（日額設定なら今日までの分、月額設定なら1か月分）
+    const [livingAllowance, setLivingAllowance] = useState(0);
 
     const [nisaSettings, setNisaSettings] = useState<NisaSettings>({
         enabled: false,
@@ -289,17 +306,15 @@ export default function Home() {
     const [expense, setExpense] = useState('');
     const [memo, setMemo] = useState('');
     const [category, setCategory] = useState('食費');
+    // 財布を切り替えて戻ったとき、前に選んでいたカテゴリに戻す
+    const [lastCategories, setLastCategories] = useState<Partial<Record<WalletId, string>>>({});
     const [inputDate, setInputDate] = useState('');
     const [loading, setLoading] = useState(false);
     const [isSettingMode, setIsSettingMode] = useState(false);
-    const [chartData, setChartData] = useState<{
-        labels: string[];
-        datasets: Array<{ data: number[]; backgroundColor: string[]; borderWidth: number }>;
-    } | null>(null);
+    const [spending, setSpending] = useState<SpendingItem[]>([]);
     const [history, setHistory] = useState<Transaction[]>([]);
     const [archives, setArchives] = useState<Archives>({});
     const [isCsvMode, setIsCsvMode] = useState(false);
-    const [showAllHistory, setShowAllHistory] = useState(false);
     const [isTacticsMode, setIsTacticsMode] = useState(false);
     const [isUnlimitedArchive, setIsUnlimitedArchive] = useState(false);
     const [secretCode, setSecretCode] = useState('');
@@ -324,7 +339,6 @@ export default function Home() {
 
     const [theme, setTheme] = useState<ThemeOption>(readStoredTheme);
     const systemDark = useSyncExternalStore(subscribeSystemDark, getSystemDark, () => false);
-    const isDark = theme === 'dark' || (theme === 'system' && systemDark);
     const [tempResetValues, setTempResetValues] = useState<ResetValuesState>({
         living: 0,
         special: 0,
@@ -365,32 +379,8 @@ export default function Home() {
         'プール金利用',
     ];
 
-    const categoryColors: Record<string, string> = {
-        食費: '#f97316',
-        日用品: '#06b6d4',
-        趣味: '#ec4899',
-        仕事: '#64748b',
-        その他: '#94a3b8',
-        特別支出: '#ef4444',
-        アンコントロール: '#3b82f6',
-        コントロール: '#ec4899',
-        投資: '#8b5cf6',
-        貯金: '#10b981',
-        配当金: '#22c55e',
-        臨時収入: '#fbbf24',
-        生活防衛へ: '#14b8a6',
-        生活防衛利用: '#0d9488',
-        投資回収: '#6366f1',
-        積立取崩: '#a5b4fc',
-        プール金利用: '#f43f5e',
-    };
-    const getCategoryColor = (cat: string) => categoryColors[cat] || '#cbd5e1';
-
     useEffect(() => {
-        const today = new Date();
-        setInputDate(
-            `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
-        );
+        setInputDate(toDateInputValue(new Date()));
     }, []);
 
     useEffect(() => {
@@ -898,14 +888,13 @@ export default function Home() {
             const catTotals: { [key: string]: number } = {};
             currentCategories.forEach((c) => (catTotals[c] = 0));
 
-            let totalAll = 0;
             let totalRegular = 0;
 
             rawHistory.forEach((item) => {
                 if (item.type !== 'transfer') {
-                    totalAll += item.amount;
-                    if (catTotals[item.category] !== undefined) catTotals[item.category] += item.amount;
-                    if (item.category === '投資回収' || item.category === '積立取崩') totalAll -= item.amount;
+                    if (item.type !== 'income' && catTotals[item.category] !== undefined) {
+                        catTotals[item.category] += item.amount;
+                    }
 
                     if (!NON_REGULAR_CATEGORIES.includes(item.category)) {
                         if (item.type === 'income') {
@@ -916,15 +905,14 @@ export default function Home() {
                     }
                 }
             });
-            setTotalSpent(totalAll);
 
-            let currentBalance = 0;
+            let currentAllowance = currentMonthlyLiving;
             if (currentMode === 'daily') {
                 const daysFromStart = Math.floor((now.getTime() - targetPayday.getTime()) / (1000 * 60 * 60 * 24)) + 1;
-                currentBalance = daysFromStart * currentBudget - totalRegular;
-            } else {
-                currentBalance = currentMonthlyLiving - totalRegular;
+                currentAllowance = daysFromStart * currentBudget;
             }
+            const currentBalance = currentAllowance - totalRegular;
+            setLivingAllowance(currentAllowance);
             setBalance(currentBalance);
 
             setTempResetValues({
@@ -936,20 +924,13 @@ export default function Home() {
                 nisaTrustValueInput: currentNisaTrustValue !== null ? String(currentNisaTrustValue) : '',
             });
 
-            const pieCategories = currentCategories.filter(
-                (c) => catTotals[c] > 0 && !['臨時収入', '配当金', '投資回収', '積立取崩'].includes(c)
+            setSpending(
+                currentCategories
+                    .filter(
+                        (c) => catTotals[c] > 0 && !['臨時収入', '配当金', '投資回収', '積立取崩'].includes(c)
+                    )
+                    .map((c) => ({ category: c, amount: catTotals[c] }))
             );
-
-            setChartData({
-                labels: pieCategories,
-                datasets: [
-                    {
-                        data: pieCategories.map((c) => catTotals[c]),
-                        backgroundColor: pieCategories.map((c) => getCategoryColor(c)),
-                        borderWidth: 0,
-                    },
-                ],
-            });
 
             // 銘柄がある場合はバックグラウンドで最新株価を取得
             const hasAnyStocks =
@@ -1487,6 +1468,7 @@ export default function Home() {
     const deleteItem = async (index: number) => {
         if (!user) return;
         if (!confirm('削除しますか？')) return;
+        setIsEditModalOpen(false);
         const item = history[index];
 
         const docRef = doc(db, 'users', user.uid);
@@ -1564,7 +1546,8 @@ export default function Home() {
             amount: item.amount,
             category: item.category,
             memo: item.memo,
-            date: new Date(item.date).toISOString().split('T')[0],
+            // toISOString はUTCのため、朝9時前の記録が前日になってしまう
+            date: toDateInputValue(new Date(item.date)),
         });
         setIsEditModalOpen(true);
     };
@@ -2285,22 +2268,7 @@ export default function Home() {
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     };
 
-    const displayHistory = showAllHistory ? history : history.slice(0, 5);
     const currentCategories = isTacticsMode && appMode === 'technical' ? tacticsCategories : normalCategories;
-    const mainCategories =
-        isTacticsMode && appMode === 'technical'
-            ? ['アンコントロール', 'コントロール', '臨時収入']
-            : ['食費', '日用品', '趣味', '仕事', 'その他', '特別支出', '臨時収入'];
-    const extraCategories = [
-        '投資',
-        '配当金',
-        '貯金',
-        '生活防衛へ',
-        '生活防衛利用',
-        '投資回収',
-        '積立取崩',
-        'プール金利用',
-    ];
     const assetCategorySet = ['投資', '貯金', '配当金', '臨時収入', '生活防衛へ', '生活防衛利用', '投資回収', 'プール金利用'];
     const assetHistory = history
         .map((item, idx) => ({ item, idx }))
@@ -2396,12 +2364,57 @@ export default function Home() {
             : 0;
     const defensePct = defenseFundLine2 > 0 ? Math.round((defenseFund / defenseFundLine2) * 100) : 0;
 
+    const isTactics = isTacticsMode && appMode === 'technical';
+    const selectedPlace = placeOfCategory(category);
+    const selectedWallet: WalletId = selectedPlace === 'reserve' ? 'life' : selectedPlace;
+    const categoriesOf = (wallet: WalletId) =>
+        walletCategories(wallet, { isTactics, hasPool: targetItem !== null });
+    const selectCategory = (cat: string) => {
+        setCategory(cat);
+        setLastCategories((prev) => ({ ...prev, [placeOfCategory(cat)]: cat }));
+    };
+    const selectWallet = (wallet: WalletId) => {
+        const options = categoriesOf(wallet);
+        const last = lastCategories[wallet];
+        selectCategory(last && options.includes(last) ? last : options[0]);
+    };
+    const walletSummaries: WalletSummary[] = [
+        {
+            id: 'life',
+            amount: balance,
+            level: walletLevel(balance, livingAllowance),
+            details: [
+                { label: livingBudgetMode === 'daily' ? '今日までの予算' : '今月の予算', amount: livingAllowance },
+            ],
+        },
+        {
+            id: 'free',
+            amount: savings,
+            level: walletLevel(savings, monthlySavingTarget),
+            details: [
+                ...(monthlySavingTarget > 0 ? [{ label: '今月の予算', amount: monthlySavingTarget }] : []),
+                ...(targetItem ? [{ label: '取り置き', amount: targetItem.currentAmount }] : []),
+            ],
+        },
+        {
+            id: 'invest',
+            amount: investCash + totalAssetInvestment,
+            level: walletLevel(investCash + totalAssetInvestment, 0),
+            details: [
+                { label: '株', amount: stockSummary.valuation },
+                { label: '投資信託', amount: effectiveNisaTrustValue },
+                { label: '待機', amount: investCash },
+            ],
+        },
+    ];
+    const reserveInMonths = reserveMonths(defenseFund, monthlyBaseExpense);
+
     const isTargetReached = targetItem && targetItem.targetAmount > 0 && targetItem.currentAmount >= targetItem.targetAmount;
 
     if (authLoading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 text-gray-500 font-mono">
-                Loading App...
+            <div role="status" className="min-h-screen flex items-center justify-center bg-background text-sm text-sub">
+                読み込み中
             </div>
         );
     }
@@ -2443,87 +2456,40 @@ export default function Home() {
 
     if (loading) {
         return (
-            <div className="min-h-screen flex items-center justify-center bg-gray-50 dark:bg-gray-900 text-gray-500 font-mono">
-                Loading Data...
+            <div role="status" className="min-h-screen flex items-center justify-center bg-background text-sm text-sub">
+                読み込み中
             </div>
         );
     }
 
     return (
-        <div className="min-h-screen bg-gray-50 dark:bg-gray-900 transition-colors duration-300 font-sans text-gray-800 dark:text-gray-100 pb-24">
-            <div className="max-w-md md:max-w-4xl mx-auto p-4">
+        <div className="min-h-screen bg-background font-sans text-foreground tabular-nums pb-28">
+            <div className="max-w-md md:max-w-4xl mx-auto px-4 pb-4">
                 {/* Header */}
-                <div className="flex justify-between items-center mb-3 pt-1">
-                    <div>
-                        <h1
-                            className={`text-xl font-bold tracking-tight ${
-                                isUnlimitedArchive && appMode === 'technical'
-                                    ? 'text-transparent bg-clip-text bg-gradient-to-r from-amber-500 to-pink-500 drop-shadow-sm'
-                                    : 'dark:text-white'
-                            }`}
-                        >
-                            3つの財布{' '}
-                            {isUnlimitedArchive && appMode === 'technical' && (
-                                <span className="text-lg text-amber-500 align-top">∞</span>
-                            )}
-                        </h1>
-                        <div className="flex items-center gap-2 mt-1">
-                            <p className="text-[10px] text-gray-400 dark:text-gray-500 font-mono tracking-widest uppercase">
-                                Hi, {user.displayName?.split(' ')[0]}
-                            </p>
-                            {appMode === 'simple' ? (
-                                <span className="text-[10px] bg-green-100 text-green-600 dark:bg-green-900/50 dark:text-green-400 px-1.5 py-0.5 rounded font-bold uppercase">
-                                    Simple Mode
-                                </span>
-                            ) : isTacticsMode ? (
-                                <span className="text-[10px] bg-indigo-600 text-white px-1.5 py-0.5 rounded font-bold uppercase">
-                                    Tactics Mode
-                                </span>
-                            ) : (
-                                <span className="text-[10px] bg-gray-200 text-gray-500 dark:bg-gray-700 dark:text-gray-400 px-1.5 py-0.5 rounded font-bold uppercase">
-                                    Technical Normal
-                                </span>
-                            )}
-                        </div>
-                    </div>
-                    <div className="flex gap-2">
+                <header className="flex h-[60px] items-center justify-between pl-1">
+                    <h1 className="text-lg font-bold">
+                        3つの財布
+                        {isUnlimitedArchive && appMode === 'technical' && (
+                            <span className="ml-1.5 font-normal text-sub" title="無制限モード">
+                                ∞
+                            </span>
+                        )}
+                    </h1>
+                    <div className="flex items-center text-[13px] text-sub">
+                        <span>給料日まで{daysUntilPayday(payday)}日</span>
                         <button
-                            onClick={handleLogout}
-                            className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 px-3 py-2 rounded-full shadow-sm hover:bg-gray-50 transition-all text-xs font-bold text-gray-500"
-                        >
-                            LOGOUT
-                        </button>
-                        <button
-                            onClick={() => setIsHelpModalOpen(true)}
-                            className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 w-8 h-8 rounded-full shadow-sm hover:bg-gray-50 transition-all flex items-center justify-center font-bold text-gray-500 text-xs"
-                        >
-                            ?
-                        </button>
-                        <button
+                            type="button"
+                            aria-label={isSettingMode ? '設定を閉じる' : '設定'}
                             onClick={() => {
                                 setIsSettingMode(!isSettingMode);
                                 if (!isSettingMode) setActiveView('kakeibo');
                             }}
-                            className="bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 p-2 rounded-full shadow-sm hover:bg-gray-50 transition-all"
+                            className="-mr-2 flex h-11 w-11 items-center justify-center rounded-full text-foreground"
                         >
-                            <svg
-                                xmlns="http://www.w3.org/2000/svg"
-                                width="16"
-                                height="16"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                className="text-gray-600 dark:text-gray-300"
-                            >
-                                <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.38a2 2 0 0 0-.73-2.73l-.15-.1a2 2 0 0 1-1-1.72v-.51a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-                                <circle cx="12" cy="12" r="3" />
-                            </svg>
+                            <Icon name="settings" />
                         </button>
                     </div>
-                </div>
+                </header>
 
                 {/* Modals */}
                 {isHelpModalOpen && (
@@ -2750,6 +2716,9 @@ export default function Home() {
                         currentCategories={currentCategories}
                         handleUpdateTransaction={handleUpdateTransaction}
                         setIsEditModalOpen={setIsEditModalOpen}
+                        onDelete={() => {
+                            if (editIndex !== null) deleteItem(editIndex);
+                        }}
                     />
                 )}
 
@@ -2802,6 +2771,9 @@ export default function Home() {
                         handleUpdateSettings={handleUpdateSettings}
                         setIsSettingMode={setIsSettingMode}
                         setTacticsGuideType={setTacticsGuideType}
+                        userName={user.displayName?.split(' ')[0] ?? ''}
+                        onOpenHelp={() => setIsHelpModalOpen(true)}
+                        onLogout={handleLogout}
                     />
                 ) : activeView === 'finance' ? (
                     <FinanceView
@@ -3118,291 +3090,60 @@ export default function Home() {
                         </div>
                     </div>
                 ) : (
-                    <div className="space-y-4 animate-fade-in-up">
-                        {/* 1. 生活費・特別費の2カラムコンパクトカード */}
-                        <div className="grid grid-cols-2 gap-3">
-                            <div className="bg-white dark:bg-gray-800 p-3.5 rounded-2xl shadow-sm border border-blue-50 dark:border-gray-700 relative overflow-hidden group">
-                                <div className="absolute top-0 right-0 w-14 h-14 bg-blue-50 dark:bg-blue-900/20 rounded-bl-full -mr-4 -mt-4 transition-transform group-hover:scale-110" />
-                                <div className="relative z-10 flex justify-between items-start">
-                                    <p className="text-[10px] font-bold text-blue-400 dark:text-blue-300 mb-0.5 uppercase tracking-wider">
-                                        {isTacticsMode && appMode === 'technical'
-                                            ? '🛡️ アンコントロール'
-                                            : '生活費残高'}
-                                    </p>
-                                    {isTacticsMode && appMode === 'technical' && (
-                                        <button
-                                            onClick={() => setTacticsGuideType('uncontrol')}
-                                            className="text-blue-400 hover:text-blue-600 -mt-1 -mr-1 p-1"
-                                        >
-                                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                                        </button>
-                                    )}
-                                </div>
-                                <p className={`text-xl sm:text-2xl font-mono font-bold relative z-10 ${balance < 0 ? 'text-red-500' : 'text-gray-800 dark:text-white'}`}>
-                                    ¥{balance.toLocaleString()}
-                                </p>
-                            </div>
-
-                            <div className="bg-white dark:bg-gray-800 p-3.5 rounded-2xl shadow-sm border border-pink-50 dark:border-gray-700 relative overflow-hidden group">
-                                <div className="absolute top-0 right-0 w-14 h-14 bg-pink-50 dark:bg-pink-900/20 rounded-bl-full -mr-4 -mt-4 transition-transform group-hover:scale-110" />
-                                <div className="relative z-10 flex justify-between items-start">
-                                    <p className="text-[10px] font-bold text-pink-400 dark:text-pink-300 mb-0.5 uppercase tracking-wider">
-                                        {isTacticsMode && appMode === 'technical'
-                                            ? '🎮 コントロール'
-                                            : '特別費'}
-                                    </p>
-                                    {isTacticsMode && appMode === 'technical' && (
-                                        <button
-                                            onClick={() => setTacticsGuideType('control')}
-                                            className="text-pink-400 hover:text-pink-600 -mt-1 -mr-1 p-1"
-                                        >
-                                            <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
-                                        </button>
-                                    )}
-                                </div>
-                                <p className={`text-xl sm:text-2xl font-mono font-bold relative z-10 ${savings < 0 ? 'text-red-500' : 'text-gray-800 dark:text-white'}`}>
-                                    ¥{savings.toLocaleString()}
-                                </p>
-                            </div>
-                        </div>
-
-                        {/* 2. 入力フォーム（スクロールゼロで即入力） */}
-                        <div className="bg-white/90 dark:bg-gray-800/90 backdrop-blur-lg p-4 sm:p-5 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700">
-                            <div className="flex flex-wrap gap-1.5 mb-3 justify-center">
-                                {[
-                                    ...mainCategories,
-                                    ...(showMoreCategories
-                                        ? extraCategories
-                                        : extraCategories.includes(category)
-                                        ? [category]
-                                        : []),
-                                ].map((cat) => (
-                                    <button
-                                        key={cat}
-                                        type="button"
-                                        onClick={() => setCategory(cat)}
-                                        className={`px-3 py-1.5 rounded-full text-[11px] font-bold transition-all ${
-                                            category === cat
-                                                ? ['投資', '貯金', '臨時収入'].includes(cat)
-                                                    ? 'bg-indigo-600 text-white shadow-md'
-                                                    : cat === '配当金' || cat === '生活防衛へ' || cat === '生活防衛利用'
-                                                    ? 'bg-emerald-600 text-white shadow-md'
-                                                    : cat === '特別支出' || cat === 'コントロール' || cat === 'プール金利用'
-                                                    ? 'bg-pink-500 text-white shadow-md'
-                                                    : cat === '投資回収'
-                                                    ? 'bg-gray-600 text-white'
-                                                    : cat === '積立取崩'
-                                                    ? 'bg-indigo-300 text-white'
-                                                    : 'bg-blue-600 text-white shadow-md'
-                                                : 'bg-gray-100 dark:bg-gray-700 text-gray-500 dark:text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-600'
-                                        }`}
-                                    >
-                                        {cat}
-                                    </button>
-                                ))}
-                                <button
-                                    type="button"
-                                    onClick={() => setShowMoreCategories(!showMoreCategories)}
-                                    className="px-2.5 py-1.5 rounded-full text-[10px] font-bold border border-dashed border-gray-300 dark:border-gray-600 text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-700 transition"
-                                >
-                                    {showMoreCategories ? '▲ 閉じる' : '＋ その他'}
-                                </button>
-                            </div>
-
-                            <div className="space-y-2.5">
-                                <div className="flex gap-2">
-                                    <div className="relative w-36 sm:w-44">
-                                        <span className="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs font-bold">
-                                            ¥
-                                        </span>
-                                        <input
-                                            type="number"
-                                            inputMode="numeric"
-                                            min={1}
-                                            max={1000000000}
-                                            placeholder="0"
-                                            className="w-full pl-6 pr-3 py-3.5 bg-gray-50 dark:bg-gray-900 rounded-2xl text-xl font-mono font-bold outline-none focus:ring-2 focus:ring-blue-500 transition-all text-center dark:text-white"
-                                            value={expense}
-                                            onChange={(e) => setExpense(e.target.value)}
-                                        />
-                                    </div>
-
-                                    <div className="flex-1 flex flex-col gap-1.5">
-                                        <input
-                                            type="date"
-                                            className="w-full p-1.5 bg-gray-50 dark:bg-gray-900 rounded-lg text-[10px] font-mono text-gray-500 dark:text-gray-400 outline-none text-center"
-                                            value={inputDate}
-                                            onChange={(e) => setInputDate(e.target.value)}
-                                        />
-                                        <button
-                                            onClick={handlePayment}
-                                            className={`h-full text-white rounded-xl font-bold text-sm shadow-lg active:scale-95 transition-all uppercase tracking-widest ${
-                                                ['投資', '貯金', '臨時収入'].includes(category)
-                                                    ? 'bg-indigo-600'
-                                                    : ['配当金', '生活防衛へ', '生活防衛利用'].includes(category)
-                                                    ? 'bg-emerald-600'
-                                                    : ['特別支出', 'コントロール', 'プール金利用'].includes(category)
-                                                    ? 'bg-pink-500'
-                                                    : 'bg-blue-600'
-                                            }`}
-                                        >
-                                            決定
-                                        </button>
-                                    </div>
-                                </div>
-                                <input
-                                    type="text"
-                                    maxLength={200}
-                                    placeholder="メモを入力..."
-                                    className="w-full p-2.5 bg-gray-50 dark:bg-gray-900 rounded-xl text-xs outline-none focus:bg-white dark:focus:bg-gray-700 transition-colors dark:text-white"
-                                    value={memo}
-                                    onChange={(e) => setMemo(e.target.value.slice(0, 200))}
-                                />
-                            </div>
-                        </div>
-
-                        {/* 3. スリム1行「貯金・投資のまとめ」バー */}
-                        <button
-                            type="button"
-                            onClick={() => {
-                                setActiveView('assets');
-                                window.scrollTo({ top: 0, behavior: 'smooth' });
-                            }}
-                            className="w-full text-left bg-gradient-to-r from-slate-800 to-indigo-900 dark:from-gray-800 dark:to-indigo-950 text-white px-4 py-2.5 rounded-2xl shadow-sm flex items-center justify-between gap-2 hover:opacity-95 active:scale-[0.99] transition"
-                        >
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono">
-                                <span className="font-sans font-bold text-[10px] text-indigo-200 flex items-center gap-1">
-                                    🏦 貯金・投資
-                                </span>
-                                <span>
-                                    <span className="text-[10px] text-emerald-300 font-sans mr-1">防衛</span>
-                                    <span className="font-bold">¥{defenseFund.toLocaleString()}</span>
-                                </span>
-                                <span>
-                                    <span className="text-[10px] text-amber-200 font-sans mr-1">待機</span>
-                                    <span className="font-bold">¥{investCash.toLocaleString()}</span>
-                                    {nisaReserved > 0 && (
-                                        <span className="ml-1 text-[9px] bg-white/15 px-1.5 py-0.5 rounded font-sans">
-                                            株枠 ¥{availableForStock.toLocaleString()}
-                                        </span>
-                                    )}
-                                </span>
-                                <span>
-                                    <span className="text-[10px] text-indigo-200 font-sans mr-1">資産</span>
-                                    <span className="font-bold">¥{totalAssetInvestment.toLocaleString()}</span>
-                                </span>
-                            </div>
-                            <span className="shrink-0 text-[10px] font-bold bg-white/15 px-2 py-1 rounded-full">
-                                詳細 →
-                            </span>
-                        </button>
-
-                        {/* 4. 直近の履歴・月次残高記録・今月の内訳 */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                            <div className="space-y-5">
-                                {/* 履歴 */}
-                                <div className="bg-white dark:bg-gray-800 p-5 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700">
-                                    <h3 className="text-[10px] font-bold text-gray-400 dark:text-gray-500 mb-4 uppercase tracking-widest">
-                                        直近の履歴
-                                    </h3>
-                                    <div className="space-y-4">
-                                        {displayHistory.map((item, index) => renderHistoryRow(item, index))}
-                                        {history.length === 0 && (
-                                            <p className="text-center text-xs text-gray-300 py-4">履歴はありません</p>
-                                        )}
-                                    </div>
-
-                                    {history.length > 5 && (
-                                        <button
-                                            onClick={() => setShowAllHistory(!showAllHistory)}
-                                            className="w-full mt-4 py-2 text-xs font-bold text-blue-500 hover:bg-blue-50 dark:hover:bg-gray-700 rounded-lg transition-colors border border-dashed border-blue-200 dark:border-gray-600"
-                                        >
-                                            {showAllHistory ? 'Close' : 'Read More...'}
-                                        </button>
-                                    )}
-                                </div>
-
-                                {/* 月次残高記録の表示（無制限モード時） */}
-                                {isUnlimitedArchive && monthlyBalances.length > 0 && (
-                                    <div className="bg-white dark:bg-gray-800 p-5 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700">
-                                        <h3 className="text-[10px] font-bold text-gray-400 dark:text-gray-500 mb-4 uppercase tracking-widest flex items-center justify-between">
-                                            <span>月次残高記録 (無制限モード)</span>
-                                            <span className="bg-green-100 text-green-600 dark:bg-green-900/50 dark:text-green-300 px-1.5 py-0.5 rounded text-[8px]">
-                                                Saved
-                                            </span>
-                                        </h3>
-                                        <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                                            {monthlyBalances
-                                                .slice()
-                                                .reverse()
-                                                .map((rec, i) => (
-                                                    <div
-                                                        key={i}
-                                                        className="flex justify-between items-center text-xs p-2.5 bg-gray-50 dark:bg-gray-700/50 rounded-lg border border-gray-100 dark:border-gray-600/50"
-                                                    >
-                                                        <span className="font-mono text-gray-500 dark:text-gray-400 font-bold">
-                                                            {rec.month}〜
-                                                        </span>
-                                                        <div className="flex gap-3 text-right">
-                                                            <div className="flex flex-col">
-                                                                <span className="text-[8px] text-blue-400">生活(アンコン)</span>
-                                                                <span
-                                                                    className={`font-mono font-bold ${
-                                                                        rec.uncontrol < 0
-                                                                            ? 'text-red-500'
-                                                                            : 'text-blue-600 dark:text-blue-400'
-                                                                    }`}
-                                                                >
-                                                                    ¥{rec.uncontrol.toLocaleString()}
-                                                                </span>
-                                                            </div>
-                                                            <div className="flex flex-col pl-2 border-l border-gray-200 dark:border-gray-600">
-                                                                <span className="text-[8px] text-pink-400">特別(コン)</span>
-                                                                <span
-                                                                    className={`font-mono font-bold ${
-                                                                        rec.control < 0
-                                                                            ? 'text-red-500'
-                                                                            : 'text-pink-600 dark:text-pink-400'
-                                                                    }`}
-                                                                >
-                                                                    ¥{rec.control.toLocaleString()}
-                                                                </span>
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                ))}
-                                        </div>
-                                    </div>
+                    <div className="grid grid-cols-1 gap-7 md:grid-cols-2 md:gap-12">
+                        <div>
+                            <WalletPicker
+                                wallets={walletSummaries}
+                                selected={selectedWallet}
+                                onSelect={selectWallet}
+                            />
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setActiveView('assets');
+                                    window.scrollTo({ top: 0 });
+                                }}
+                                className="mt-2 flex h-11 w-full items-center gap-2 rounded-xl px-0.5"
+                            >
+                                <Icon name="shield" size={20} />
+                                <span className="text-sm font-bold">備え</span>
+                                {reserveInMonths !== null && (
+                                    <span className="text-[13px] text-sub">{reserveInMonths.toFixed(1)}か月分</span>
                                 )}
-                            </div>
-
-                            <div>
-                                {chartData && chartData.labels && chartData.labels.length > 0 && (
-                                    <div className="bg-white dark:bg-gray-800 p-6 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 h-full flex flex-col justify-center">
-                                        <h3 className="text-[10px] font-bold text-gray-400 dark:text-gray-500 mb-6 uppercase tracking-widest text-center">
-                                            今月の内訳（合計支出目安: ¥{totalSpent.toLocaleString()}）
-                                        </h3>
-                                        <div className="px-12 pb-4">
-                                            <Pie
-                                                data={chartData}
-                                                options={{
-                                                    plugins: {
-                                                        legend: {
-                                                            position: 'bottom',
-                                                            labels: {
-                                                                boxWidth: 8,
-                                                                font: { size: 9 },
-                                                                color: isDark ? '#a3b5c6' : '#566a7d',
-                                                            },
-                                                        },
-                                                    },
-                                                    elements: { arc: { borderWidth: 0 } },
-                                                }}
-                                            />
-                                        </div>
-                                    </div>
-                                )}
-                            </div>
+                                <span className="ml-auto text-[15px] font-bold">{formatYen(defenseFund)}</span>
+                                <span className="text-sub">
+                                    <Icon name="chevronRight" size={16} />
+                                </span>
+                            </button>
+                            <RecordForm
+                                wallet={selectedWallet}
+                                categories={categoriesOf(selectedWallet)}
+                                category={category}
+                                onSelectCategory={selectCategory}
+                                amount={expense}
+                                onChangeAmount={setExpense}
+                                date={inputDate}
+                                onChangeDate={setInputDate}
+                                memo={memo}
+                                onChangeMemo={setMemo}
+                                actionLabel={recordActionLabel(category, {
+                                    appMode,
+                                    dividendSettings,
+                                    surplusAction,
+                                    hasPool: targetItem !== null,
+                                })}
+                                onSubmit={handlePayment}
+                                onOpenGuide={
+                                    isTactics && selectedWallet !== 'invest'
+                                        ? () => setTacticsGuideType(selectedWallet === 'life' ? 'uncontrol' : 'control')
+                                        : undefined
+                                }
+                            />
+                        </div>
+                        <div className="space-y-8">
+                            <RecentRecords history={history} onEdit={startEdit} />
+                            <SpendingBreakdown items={spending} />
+                            {isUnlimitedArchive && <MonthlyBalances records={monthlyBalances} />}
                         </div>
                     </div>
                 )}
@@ -3411,50 +3152,41 @@ export default function Home() {
             {/* 下固定3タブバー */}
             {!isSettingMode && (
                 <nav
-                    aria-label="メインナビゲーション"
-                    className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 dark:bg-gray-900/95 backdrop-blur-md border-t border-gray-200 dark:border-gray-700 pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_20px_rgba(0,0,0,0.06)]"
+                    aria-label="メイン"
+                    className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-background pb-[env(safe-area-inset-bottom)]"
                 >
-                    <div className="max-w-md md:max-w-4xl mx-auto grid grid-cols-3 gap-1 px-2 py-1.5">
-                        {[
-                            {
-                                id: 'kakeibo' as const,
-                                icon: '👛',
-                                label: '家計簿',
-                                activeClass: 'bg-blue-50 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300',
-                            },
-                            {
-                                id: 'assets' as const,
-                                icon: '🏦',
-                                label: '資産',
-                                activeClass: 'bg-emerald-50 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-300',
-                            },
-                            {
-                                id: 'finance' as const,
-                                icon: '📈',
-                                label: '株管理',
-                                activeClass: 'bg-indigo-50 dark:bg-indigo-900/40 text-indigo-600 dark:text-indigo-300',
-                            },
-                        ].map((tab) => (
+                    <div className="mx-auto grid max-w-md grid-cols-3 px-4 py-1.5 md:max-w-4xl">
+                        {(
+                            [
+                                { id: 'kakeibo', icon: 'pen', label: '記録' },
+                                { id: 'assets', icon: 'wallet', label: '資産' },
+                                { id: 'finance', icon: 'floors', label: '株' },
+                            ] as { id: typeof activeView; icon: IconName; label: string }[]
+                        ).map((tab) => (
                             <button
                                 key={tab.id}
                                 type="button"
+                                aria-current={activeView === tab.id ? 'page' : undefined}
                                 onClick={() => {
                                     setActiveView(tab.id);
-                                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                                    window.scrollTo({ top: 0 });
                                 }}
-                                className={`relative py-2 px-2 rounded-2xl text-[11px] font-bold transition flex flex-col items-center justify-center gap-0.5 ${
-                                    activeView === tab.id
-                                        ? tab.activeClass
-                                        : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'
+                                className={`flex h-[52px] flex-col items-center justify-center gap-0.5 rounded-xl text-xs ${
+                                    activeView === tab.id ? 'font-bold text-foreground' : 'text-sub'
                                 }`}
                             >
-                                <span className="text-base leading-none">{tab.icon}</span>
+                                <span className="relative">
+                                    <Icon name={tab.icon} />
+                                    {tab.id === 'finance' && financeHitCount > 0 && (
+                                        <span
+                                            aria-label={`買い時の銘柄 ${financeHitCount}件`}
+                                            className="absolute -top-1 left-4 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-free-strong px-1 text-[11px] font-bold text-free-on"
+                                        >
+                                            {financeHitCount}
+                                        </span>
+                                    )}
+                                </span>
                                 <span>{tab.label}</span>
-                                {tab.id === 'finance' && financeHitCount > 0 && (
-                                    <span className="absolute top-1 right-4 sm:right-8 px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[9px] font-black leading-tight">
-                                        {financeHitCount}
-                                    </span>
-                                )}
                             </button>
                         ))}
                     </div>

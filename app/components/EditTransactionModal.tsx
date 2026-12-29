@@ -1,4 +1,5 @@
 import React from 'react';
+import { categoryLabel } from '@/lib/wallets';
 
 type EditTransactionModalProps = {
     editForm: { amount: number; category: string; memo: string; date: string };
@@ -6,7 +7,10 @@ type EditTransactionModalProps = {
     currentCategories: string[];
     handleUpdateTransaction: () => void;
     setIsEditModalOpen: (val: boolean) => void;
+    onDelete: () => void;
 };
+
+const FIELD = 'mt-1 h-12 w-full rounded-xl bg-field px-3 text-base text-foreground';
 
 export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
     editForm,
@@ -14,81 +18,86 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
     currentCategories,
     handleUpdateTransaction,
     setIsEditModalOpen,
+    onDelete,
 }) => {
     const options = currentCategories.includes(editForm.category)
         ? currentCategories
         : [editForm.category, ...currentCategories];
 
     return (
-        <div className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-            <div className="bg-white dark:bg-gray-800 rounded-2xl shadow-2xl p-6 w-full max-w-sm animation-fade-in border border-gray-100 dark:border-gray-700">
-                <h3 className="text-sm font-bold text-gray-700 dark:text-gray-200 mb-4 flex items-center gap-2">
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" strokeWidth="2" viewBox="0 0 24 24">
-                        <path
-                            d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"
-                            strokeLinecap="round"
-                            strokeLinejoin="round"
-                        />
-                    </svg>
-                    履歴の編集
-                </h3>
-                <div className="space-y-3">
-                    <div>
-                        <label className="text-[10px] text-gray-400 block mb-1">金額</label>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="edit-record-title"
+                className="max-h-full w-full max-w-sm overflow-y-auto rounded-[20px] bg-background p-5 text-foreground"
+            >
+                <div className="mb-4 flex items-center justify-between">
+                    <h3 id="edit-record-title" className="text-base font-bold">
+                        記録を直す
+                    </h3>
+                    <button type="button" onClick={onDelete} className="-mr-2 h-11 px-2 text-sm font-bold text-alert">
+                        削除する
+                    </button>
+                </div>
+                <div className="space-y-4">
+                    <label className="block text-[13px] text-sub">
+                        金額
                         <input
                             type="number"
+                            inputMode="numeric"
                             min={1}
                             max={1000000000}
-                            className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded text-sm font-mono"
+                            className={`${FIELD} font-bold`}
                             value={editForm.amount || ''}
                             onChange={(e) => setEditForm({ ...editForm, amount: Number(e.target.value) })}
                         />
-                    </div>
-                    <div>
-                        <label className="text-[10px] text-gray-400 block mb-1">日付</label>
+                    </label>
+                    <label className="block text-[13px] text-sub">
+                        日付
                         <input
                             type="date"
-                            className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded text-sm font-mono"
+                            className={FIELD}
                             value={editForm.date}
                             onChange={(e) => setEditForm({ ...editForm, date: e.target.value })}
                         />
-                    </div>
-                    <div>
-                        <label className="text-[10px] text-gray-400 block mb-1">カテゴリ</label>
+                    </label>
+                    <label className="block text-[13px] text-sub">
+                        カテゴリ
                         <select
-                            className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded text-xs"
+                            className={FIELD}
                             value={editForm.category}
                             onChange={(e) => setEditForm({ ...editForm, category: e.target.value })}
                         >
                             {options.map((c) => (
                                 <option key={c} value={c}>
-                                    {c}
+                                    {categoryLabel(c)}
                                 </option>
                             ))}
                         </select>
-                    </div>
-                    <div>
-                        <label className="text-[10px] text-gray-400 block mb-1">メモ</label>
+                    </label>
+                    <label className="block text-[13px] text-sub">
+                        メモ
                         <input
                             type="text"
                             maxLength={200}
-                            className="w-full p-2 bg-gray-50 dark:bg-gray-700 rounded text-xs"
+                            className={FIELD}
                             value={editForm.memo}
                             onChange={(e) => setEditForm({ ...editForm, memo: e.target.value.slice(0, 200) })}
                         />
-                    </div>
-                    <div className="flex gap-2 mt-4 pt-2 border-t border-gray-100 dark:border-gray-700">
+                    </label>
+                    <div className="flex gap-2.5 pt-2">
                         <button
                             type="button"
                             onClick={() => setIsEditModalOpen(false)}
-                            className="flex-1 py-2 text-xs font-bold text-gray-500 bg-gray-100 dark:bg-gray-700 dark:text-gray-300 rounded-lg"
+                            className="h-12 flex-1 rounded-full border border-foreground text-[15px] font-bold"
                         >
-                            キャンセル
+                            やめる
                         </button>
                         <button
                             type="button"
                             onClick={handleUpdateTransaction}
-                            className="flex-1 py-2 text-xs font-bold text-white bg-blue-600 rounded-lg shadow-lg"
+                            className="h-12 flex-1 rounded-full bg-action text-[15px] font-bold text-action-on"
                         >
                             保存する
                         </button>
