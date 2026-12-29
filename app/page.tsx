@@ -1,5 +1,5 @@
 "use client";
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { db, auth } from '../lib/firebase';
 import { doc, getDoc, updateDoc, setDoc } from 'firebase/firestore';
 import { signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged, User } from 'firebase/auth';
@@ -9,6 +9,7 @@ import { SettingsModal, ResetValuesState } from './components/SettingsModal';
 import { EditTransactionModal } from './components/EditTransactionModal';
 import { FinanceView } from './components/finance/FinanceView';
 import { SyncMergeMode } from './components/finance/GasSyncPanel';
+import { getSystemDark, readStoredTheme, storeTheme, subscribeSystemDark } from '@/lib/theme';
 import {
     AppMode,
     Archives,
@@ -121,7 +122,7 @@ const UncontrolContent = () => (
     <div className="border-l-4 border-blue-500 pl-3">
         <h4 className="font-bold text-blue-600 dark:text-blue-400 mb-1 text-sm flex items-center gap-2">
             <span>🛡️</span> 1. 【義務】アンコントロール領域
-            <span className="text-[10px] bg-blue-100 text-blue-600 px-1.5 py-0.5 rounded ml-auto">旧：生活費</span>
+            <span className="text-[10px] bg-blue-100 text-blue-600 dark:bg-blue-900/50 dark:text-blue-300 px-1.5 py-0.5 rounded ml-auto">旧：生活費</span>
         </h4>
         <p className="font-bold text-gray-800 dark:text-gray-200 mb-1">
             「自分の意思では金額も時期もコントロールできない出費」
@@ -142,7 +143,7 @@ const ControlContent = () => (
     <div className="border-l-4 border-pink-500 pl-3">
         <h4 className="font-bold text-pink-600 dark:text-pink-400 mb-1 text-sm flex items-center gap-2">
             <span>🎮</span> 2. 【裁量】コントロール領域
-            <span className="text-[10px] bg-pink-100 text-pink-600 px-1.5 py-0.5 rounded ml-auto">旧：特別費</span>
+            <span className="text-[10px] bg-pink-100 text-pink-600 dark:bg-pink-900/50 dark:text-pink-300 px-1.5 py-0.5 rounded ml-auto">旧：特別費</span>
         </h4>
         <p className="font-bold text-gray-800 dark:text-gray-200 mb-1">
             「買うか買わないか、あるいは金額を自分で決められる出費」
@@ -163,7 +164,7 @@ const DefenseFundContent = () => (
     <div className="border-l-4 border-emerald-500 pl-3">
         <h4 className="font-bold text-emerald-600 dark:text-emerald-400 mb-1 text-sm flex items-center gap-2">
             <span>🏰</span> 3. 生活防衛資金
-            <span className="text-[10px] bg-emerald-100 text-emerald-600 px-1.5 py-0.5 rounded ml-auto">守る現金</span>
+            <span className="text-[10px] bg-emerald-100 text-emerald-600 dark:bg-emerald-900/50 dark:text-emerald-300 px-1.5 py-0.5 rounded ml-auto">守る現金</span>
         </h4>
         <p className="font-bold text-gray-800 dark:text-gray-200 mb-1">
             「何かあっても生きていける心の安全装置」
@@ -321,7 +322,9 @@ export default function Home() {
     const [isTrustModalOpen, setIsTrustModalOpen] = useState(false);
     const [trustValueInput, setTrustValueInput] = useState('');
 
-    const [theme, setTheme] = useState<ThemeOption>('system');
+    const [theme, setTheme] = useState<ThemeOption>(readStoredTheme);
+    const systemDark = useSyncExternalStore(subscribeSystemDark, getSystemDark, () => false);
+    const isDark = theme === 'dark' || (theme === 'system' && systemDark);
     const [tempResetValues, setTempResetValues] = useState<ResetValuesState>({
         living: 0,
         special: 0,
@@ -399,16 +402,17 @@ export default function Home() {
     }, []);
 
     useEffect(() => {
-        const root = window.document.documentElement;
-        const applyTheme = (t: ThemeOption) => {
-            const isDark =
-                t === 'dark' ||
-                (t === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-            if (isDark) root.classList.add('dark');
-            else root.classList.remove('dark');
-        };
-        applyTheme(theme);
+        storeTheme(theme);
     }, [theme]);
+
+    useEffect(() => {
+        // systemDark は初回だけ仮の値になるため、ここでは端末の設定を直接読む
+        const dark = theme === 'dark' || (theme === 'system' && getSystemDark());
+        document.documentElement.classList.toggle('dark', dark);
+        document
+            .querySelector('meta[name="theme-color"]')
+            ?.setAttribute('content', dark ? '#0f1d2b' : '#ffffff');
+    }, [theme, systemDark]);
 
     useEffect(() => {
         if (isTacticsMode) {
@@ -2327,9 +2331,9 @@ export default function Home() {
                                     : ['特別支出', 'コントロール', 'プール金利用'].includes(item.category)
                                     ? 'bg-pink-100 text-pink-600 dark:bg-pink-900 dark:text-pink-300'
                                     : item.category === '投資回収'
-                                    ? 'bg-gray-200 text-gray-600'
+                                    ? 'bg-gray-200 text-gray-600 dark:bg-gray-700 dark:text-gray-300'
                                     : item.category === '積立取崩'
-                                    ? 'bg-indigo-50 text-indigo-400'
+                                    ? 'bg-indigo-50 text-indigo-400 dark:bg-indigo-900/50 dark:text-indigo-300'
                                     : 'bg-gray-100 text-gray-500 dark:bg-gray-700 dark:text-gray-300'
                             }`}
                         >
@@ -3323,7 +3327,7 @@ export default function Home() {
                                     <div className="bg-white dark:bg-gray-800 p-5 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700">
                                         <h3 className="text-[10px] font-bold text-gray-400 dark:text-gray-500 mb-4 uppercase tracking-widest flex items-center justify-between">
                                             <span>月次残高記録 (無制限モード)</span>
-                                            <span className="bg-green-100 text-green-600 px-1.5 py-0.5 rounded text-[8px]">
+                                            <span className="bg-green-100 text-green-600 dark:bg-green-900/50 dark:text-green-300 px-1.5 py-0.5 rounded text-[8px]">
                                                 Saved
                                             </span>
                                         </h3>
@@ -3388,7 +3392,7 @@ export default function Home() {
                                                             labels: {
                                                                 boxWidth: 8,
                                                                 font: { size: 9 },
-                                                                color: theme === 'dark' ? '#9ca3af' : '#4b5563',
+                                                                color: isDark ? '#a3b5c6' : '#566a7d',
                                                             },
                                                         },
                                                     },

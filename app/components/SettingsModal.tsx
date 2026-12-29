@@ -903,7 +903,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
                                             },
                                         ]);
                                     }}
-                                    className="text-[10px] bg-indigo-100 text-indigo-600 px-2 py-1 rounded font-bold"
+                                    className="text-[10px] bg-indigo-100 text-indigo-600 dark:bg-indigo-900/50 dark:text-indigo-300 px-2 py-1 rounded font-bold"
                                 >
                                     追加
                                 </button>
