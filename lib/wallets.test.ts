@@ -5,7 +5,6 @@ import {
     applyReserveMove,
     categoryHint,
     categoryLabel,
-    categoryOptionLabel,
     describeInputDate,
     formatShortYen,
     formatYen,
@@ -16,6 +15,7 @@ import {
     reserveMonths,
     toDateInputValue,
     walletCategories,
+    walletForSelection,
     walletLevel,
     type RecordRouting,
     type ReserveMove,
@@ -29,10 +29,11 @@ const routing: RecordRouting = {
 };
 
 describe('カテゴリと財布の対応', () => {
-    test('各財布に出すカテゴリは、すべてその財布に属する', () => {
+    test('各財布に出すカテゴリは、共通の臨時収入を除いてその財布に属する', () => {
         for (const wallet of ['life', 'free', 'invest'] as const) {
             for (const isTactics of [true, false]) {
                 for (const category of walletCategories(wallet, { isTactics, hasPool: true })) {
+                    if (category === '臨時収入') continue;
                     assert.equal(placeOfCategory(category), wallet, category);
                 }
             }
@@ -48,7 +49,7 @@ describe('カテゴリと財布の対応', () => {
     });
 
     test('取り置きがないときは「取り置きを使う」を出さない', () => {
-        assert.deepEqual(walletCategories('free', { isTactics: false, hasPool: false }), ['特別支出', '積立取崩']);
+        assert.deepEqual(walletCategories('free', { isTactics: false, hasPool: false }), ['特別支出', '臨時収入']);
     });
 
     test('知らないカテゴリは生活費として扱い、名前はそのまま出す', () => {
@@ -57,14 +58,21 @@ describe('カテゴリと財布の対応', () => {
         assert.equal(categoryHint('昔のカテゴリ'), undefined);
     });
 
-    test('臨時収入は特別費と投資の両方で選べ、行き先で見分けられる', () => {
-        for (const wallet of ['free', 'invest'] as const) {
-            const labels = walletCategories(wallet, { isTactics: false, hasPool: true }).map((c) => categoryLabel(c));
-            assert.ok(labels.includes('臨時収入'), wallet);
+    test('臨時収入は特別費と投資で同じカテゴリを使い、同じ動きになる', () => {
+        for (const isTactics of [true, false]) {
+            assert.ok(walletCategories('free', { isTactics, hasPool: true }).includes('臨時収入'));
+            assert.ok(walletCategories('invest', { isTactics, hasPool: true }).includes('臨時収入'));
         }
-        assert.equal(categoryOptionLabel('積立取崩'), '臨時収入（特別費へ）');
-        assert.equal(categoryOptionLabel('臨時収入'), '臨時収入（投資へ）');
-        assert.equal(recordActionLabel('積立取崩', routing), '特別費に入れる');
+    });
+
+    test('臨時収入を選んでも、選んだ財布から別の財布へ移らない', () => {
+        const options = { isTactics: false, hasPool: true };
+        const select = (wallet: 'life' | 'free' | 'invest', category: string) =>
+            walletForSelection(wallet, walletCategories(wallet, options), category);
+        assert.equal(select('free', '臨時収入'), 'free');
+        assert.equal(select('invest', '臨時収入'), 'invest');
+        assert.equal(select('invest', '食費'), 'life');
+        assert.equal(select('free', '生活防衛へ'), 'life');
     });
 
     test('同じカテゴリでも、株と投資信託を呼び分ける', () => {
