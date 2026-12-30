@@ -1,6 +1,25 @@
 import React, { useState } from 'react';
 import { GasSyncConfig, StockSheetTarget } from '@/app/types';
+import {
+    MAX_GAS_PASSPHRASE_LEN,
+    MIN_GAS_PASSPHRASE_LEN,
+    isValidGasWebAppUrl,
+} from '@/lib/financeUtils';
 import { BUTTON_MAIN, BUTTON_SUB, Field, INPUT, SUMMARY, Segmented } from '../ui';
+
+const PLACEHOLDER_PASSPHRASE = 'ここに好きな合言葉を入れてください';
+
+function validateGasConfigInput(rawUrl: string, rawPass: string): string | null {
+    const url = rawUrl.trim();
+    const pass = rawPass.trim();
+    if (!url || !isValidGasWebAppUrl(url)) {
+        return 'GASのウェブアプリのURLは「https://script.google.com/macros/s/.../exec」の形式で入れてください。';
+    }
+    if (pass.length < MIN_GAS_PASSPHRASE_LEN || pass.length > MAX_GAS_PASSPHRASE_LEN || pass === PLACEHOLDER_PASSPHRASE) {
+        return `合言葉は${MIN_GAS_PASSPHRASE_LEN}〜${MAX_GAS_PASSPHRASE_LEN}文字の推測されにくい文字で入れてください。`;
+    }
+    return null;
+}
 
 export type SyncMergeMode = 'merge' | 'replace';
 
@@ -53,13 +72,22 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
     const [pushStatusMsg, setPushStatusMsg] = useState<StatusMessage | null>(null);
 
     const handleSave = async () => {
+        const trimmedUrl = webAppUrl.trim();
+        const trimmedPass = passphrase.trim();
+        if (trimmedUrl || trimmedPass) {
+            const errText = validateGasConfigInput(trimmedUrl, trimmedPass);
+            if (errText) {
+                setConfigStatusMsg({ type: 'err', text: errText });
+                return;
+            }
+        }
         setSaving(true);
         setConfigStatusMsg(null);
         try {
             await onSaveConfig({
                 ...gasConfig,
-                webAppUrl: webAppUrl.trim(),
-                passphrase: passphrase.trim(),
+                webAppUrl: trimmedUrl,
+                passphrase: trimmedPass,
             });
             setConfigStatusMsg({ type: 'ok', text: '保存しました' });
         } catch (err) {
@@ -73,11 +101,9 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
     };
 
     const runSync = async (sheets: StockSheetTarget[], label: string) => {
-        if (!webAppUrl.trim() || !passphrase.trim()) {
-            setStatusMsg({
-                type: 'err',
-                text: '先に、URLと合言葉を入れてください。',
-            });
+        const errText = validateGasConfigInput(webAppUrl, passphrase);
+        if (errText) {
+            setStatusMsg({ type: 'err', text: errText });
             return;
         }
         setSyncingLabel(label);
@@ -101,10 +127,22 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
     };
 
     const runPush = async (sheets: Array<'held' | 'watch'>, label: string, targetTitle: string) => {
-        if (!webAppUrl.trim() || !passphrase.trim()) {
+        const errText = validateGasConfigInput(webAppUrl, passphrase);
+        if (errText) {
+            setPushStatusMsg({ type: 'err', text: errText });
+            return;
+        }
+        if (sheets.includes('held') && heldCount === 0) {
             setPushStatusMsg({
                 type: 'err',
-                text: '先に、URLと合言葉を入れてください。',
+                text: '保有銘柄が0件のため、スプレッドシートのデータ消去を防ぐため送信できません。',
+            });
+            return;
+        }
+        if (sheets.includes('watch') && watchCount === 0) {
+            setPushStatusMsg({
+                type: 'err',
+                text: '検討銘柄が0件のため、スプレッドシートのデータ消去を防ぐため送信できません。',
             });
             return;
         }
@@ -233,9 +271,10 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
                     />
                 </Field>
                 <div className="flex items-end gap-2">
-                    <Field label="合言葉（GASに書いたものと同じ）" className="min-w-0 flex-1">
+                    <Field label="合言葉（12文字以上・GASと同じもの）" className="min-w-0 flex-1">
                         <input
                             type={showPass ? 'text' : 'password'}
+                            maxLength={MAX_GAS_PASSPHRASE_LEN}
                             className={INPUT}
                             value={passphrase}
                             onChange={(e) => setPassphrase(e.target.value)}
@@ -256,13 +295,13 @@ export const GasSyncPanel: React.FC<GasSyncPanelProps> = ({
                             Google Apps Script（script.google.com）で、新しいプロジェクトを作ります。元のアプリのGASはそのままで大丈夫です。
                         </li>
                         <li>
-                            このアプリの <code>gas-bridge/ReadOnlyBridge.gs</code> の中身をすべて貼り付けます。
+                            このアプリの <code>gas-bridge/StockSyncBridge.gs</code> の中身をすべて貼り付けます。
                         </li>
-                        <li>コードの上のほうにある、スプレッドシートのURLと合言葉を自分のものに書き換えて保存します。</li>
+                        <li>コードの上のほうにある、スプレッドシートのURLと12文字以上の合言葉を自分のものに書き換えて保存します（より安全な「スクリプト プロパティ」でも設定できます）。</li>
                         <li>
                             右上の「デプロイ」から「新しいデプロイ」、「ウェブアプリ」と進み、実行するユーザーを「自分」、アクセスできるユーザーを「全員」にして公開します。更新するときは「デプロイを管理」から新しいバージョンにします。
                         </li>
-                        <li>出てきたURLと合言葉を、上の欄に入れて保存します。</li>
+                        <li>出てきたURLと12文字以上の合言葉を、上の欄に入れて保存します。</li>
                     </ol>
                 </details>
             </section>

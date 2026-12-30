@@ -3,17 +3,28 @@ import test, { describe } from 'node:test';
 
 import type { EnrichedStock, LineStatus, MarketFilter, MarketQuote, StockItem } from '../app/types';
 import {
+    MAX_MONEY_JPY,
+    MAX_STOCK_PRICE,
     buildEnrichedStock,
     calcFinanceNavBadgeCount,
+    calculateNisaReservedAmount,
     countHeldTargetLineHits,
     countWatchLineHits,
+    escapeCsvCell,
+    formatCsvDate,
     getHeldActionPriority,
     hasHeldSellOrReviewAlert,
+    isAllowedGasRedirectUrl,
     isForeignStock,
     isLineHitStatus,
+    isValidGasWebAppUrl,
     matchesMarketFilter,
+    parseOptionalNumber,
+    parseOptionalPrice,
+    sanitizeForFirestore,
     sortHeldStocks,
     splitHeldStocksForDisplay,
+    splitMemoUrls,
 } from './financeUtils';
 
 function makeStock(overrides: Partial<StockItem> = {}): StockItem {
@@ -567,5 +578,128 @@ describe('R4: 国内株式・国外株式の判定と絞り込み', () => {
         assert.equal(jpMatched.length + foreignMatched.length, allMatched.length);
         const unionIds = new Set([...jpMatched.map((s) => s.id), ...foreignMatched.map((s) => s.id)]);
         assert.equal(unionIds.size, allMatched.length);
+    });
+});
+
+describe('セキュリティ強化（Phase 1: SEC-03/04/06/07）', () => {
+    test('isValidGasWebAppUrl は正規のGASウェブアプリURLのみ許可する', () => {
+        const valid = 'https://script.google.com/macros/s/AKfycbx1234567890abcdefghijklmnop/exec';
+        assert.equal(isValidGasWebAppUrl(valid), true);
+        assert.equal(isValidGasWebAppUrl('http://script.google.com/macros/s/AKfycbx1234567890abcdefghijklmnop/exec'), false);
+        assert.equal(isValidGasWebAppUrl('https://evil.example.com/macros/s/AKfycbx1234567890abcdefghijklmnop/exec'), false);
+        assert.equal(isValidGasWebAppUrl('https://script.google.com/macros/s/short/exec'), false);
+        assert.equal(isValidGasWebAppUrl('https://script.google.com/macros/s/AKfycbx1234567890abcdefghijklmnop/dev'), false);
+        assert.equal(isValidGasWebAppUrl('https://user:pass@script.google.com/macros/s/AKfycbx1234567890abcdefghijklmnop/exec'), false);
+    });
+
+    test('parseOptionalNumber / parseOptionalPrice / buildEnrichedStock は極端な値やInfinityを安全に防ぐ', () => {
+        assert.equal(parseOptionalNumber(Number.POSITIVE_INFINITY), null);
+        assert.equal(parseOptionalNumber(Number.NaN), null);
+        assert.equal(parseOptionalNumber(Number.MAX_SAFE_INTEGER + 1000), null);
+        assert.equal(parseOptionalPrice(MAX_STOCK_PRICE), MAX_STOCK_PRICE);
+        assert.equal(parseOptionalPrice(MAX_STOCK_PRICE + 1), null);
+        assert.equal(parseOptionalPrice(-100), null);
+
+        const extreme = makeEnriched({ shares: 1e20, avgPrice: 1e20, dividend: 1e20 }, 1e20, { currentPrice: 1e20 }, 150);
+        assert.equal(Number.isFinite(extreme.valuationJpy), true);
+        assert.equal(Number.isFinite(extreme.costJpy), true);
+        assert.equal(Number.isFinite(extreme.profitJpy), true);
+        assert.equal(Number.isFinite(extreme.annualDividendJpy), true);
+    });
+
+    test('sanitizeForFirestore は危険なキー・非有限数値・深すぎる階層を除去する', () => {
+        const malicious = JSON.parse(
+            '{"safe":123,"__proto__":{"polluted":true},"constructor":{"bad":1},"prototype":{"bad":2},"__secret__":"x"}'
+        ) as Record<string, unknown>;
+        const cleaned = sanitizeForFirestore(malicious) as Record<string, unknown>;
+        assert.equal(cleaned.safe, 123);
+        assert.equal(Object.prototype.hasOwnProperty.call(cleaned, '__proto__'), false);
+        assert.equal(Object.prototype.hasOwnProperty.call(cleaned, 'constructor'), false);
+        assert.equal(Object.prototype.hasOwnProperty.call(cleaned, 'prototype'), false);
+        assert.equal(Object.prototype.hasOwnProperty.call(cleaned, '__secret__'), false);
+        assert.equal(({} as Record<string, unknown>).polluted, undefined);
+
+        const nums = sanitizeForFirestore({ a: Number.NaN, b: Number.POSITIVE_INFINITY, c: -Infinity, d: 42 });
+        assert.deepEqual(nums, { a: 0, b: 0, c: 0, d: 42 });
+
+        let deep: Record<string, unknown> = { leaf: 'ok' };
+        for (let i = 0; i < 30; i++) {
+            deep = { child: deep };
+        }
+        const sanitizedDeep = sanitizeForFirestore(deep);
+        let cur: unknown = sanitizedDeep;
+        let depth = 0;
+        while (cur && typeof cur === 'object' && 'child' in (cur as Record<string, unknown>)) {
+            cur = (cur as Record<string, unknown>).child;
+            depth += 1;
+        }
+        assert.equal(cur, null);
+        assert.equal(depth <= 21, true);
+    });
+
+    test('calculateNisaReservedAmount は異常な金額でNaNや上限超過を返さない', () => {
+        const target = new Date(2026, 11, 25);
+        const next = new Date(2027, 0, 25);
+        const now = new Date(2026, 11, 26);
+        assert.equal(
+            calculateNisaReservedAmount({ enabled: true, amount: Number.NaN, day: 10, lastProcessedMonth: '' }, target, next, now),
+            0
+        );
+        assert.equal(
+            calculateNisaReservedAmount({ enabled: true, amount: Number.POSITIVE_INFINITY, day: 10, lastProcessedMonth: '' }, target, next, now),
+            0
+        );
+        assert.equal(
+            calculateNisaReservedAmount({ enabled: true, amount: MAX_MONEY_JPY + 5000, day: 10, lastProcessedMonth: '' }, target, next, now),
+            MAX_MONEY_JPY
+        );
+    });
+});
+
+describe('セキュリティ強化（Phase 2: SEC-09/12/14）', () => {
+    test('isAllowedGasRedirectUrl は Google Apps Script の安全なHTTPS転送先のみ許可する', () => {
+        assert.equal(
+            isAllowedGasRedirectUrl('https://script.googleusercontent.com/macros/echo?user_content_key=abc'),
+            true
+        );
+        assert.equal(isAllowedGasRedirectUrl('https://script.google.com/macros/s/abc/exec'), true);
+        assert.equal(isAllowedGasRedirectUrl('http://script.googleusercontent.com/macros/echo'), false);
+        assert.equal(isAllowedGasRedirectUrl('https://evil.example.com/steal'), false);
+        assert.equal(isAllowedGasRedirectUrl('http://169.254.169.254/latest/meta-data'), false);
+        assert.equal(isAllowedGasRedirectUrl('https://user:pass@script.googleusercontent.com/macros/echo'), false);
+    });
+
+    test('escapeCsvCell は先頭空白付きの数式も無害化し、formatCsvDate は不正日付を空文字にする', () => {
+        assert.equal(escapeCsvCell('=1+1'), '"\'=1+1"');
+        assert.equal(escapeCsvCell(' =1+1'), '"\' =1+1"');
+        assert.equal(escapeCsvCell('\t+cmd'), '"\'\t+cmd"');
+        assert.equal(escapeCsvCell('  @SUM(A1)'), '"\'  @SUM(A1)"');
+        assert.equal(escapeCsvCell('食費 "ランチ"'), '"食費 ""ランチ"""');
+
+        assert.equal(formatCsvDate('not-a-date'), '');
+        assert.equal(formatCsvDate('2026-12-30T00:00:00.000Z').includes('Invalid'), false);
+        assert.equal(formatCsvDate('2026-12-30T00:00:00.000Z').length > 0, true);
+    });
+
+    test('splitMemoUrls は日本語括弧や句読点・未対応の閉じ括弧をURLから除外して元文を保持する', () => {
+        const s1 = '参考（https://example.com/ir）。';
+        const p1 = splitMemoUrls(s1);
+        assert.deepEqual(p1, [
+            { type: 'text', value: '参考（' },
+            { type: 'url', value: 'https://example.com/ir' },
+            { type: 'text', value: '）。' },
+        ]);
+        assert.equal(p1.map((x) => x.value).join(''), s1);
+
+        const s2 = '(https://example.com/a_(b)), 「https://example.com/c」';
+        const p2 = splitMemoUrls(s2);
+        assert.deepEqual(p2, [
+            { type: 'text', value: '(' },
+            { type: 'url', value: 'https://example.com/a_(b)' },
+            { type: 'text', value: '), 「' },
+            { type: 'url', value: 'https://example.com/c' },
+            { type: 'text', value: '」' },
+        ]);
+        assert.equal(p2.map((x) => x.value).join(''), s2);
     });
 });

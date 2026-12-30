@@ -162,6 +162,7 @@ export const ReserveCard: React.FC<ReserveCardProps> = ({
                                 type="number"
                                 inputMode="numeric"
                                 min={1}
+                                max={1000000000}
                                 value={amount}
                                 onChange={(e) => setAmount(e.target.value)}
                                 placeholder="0"

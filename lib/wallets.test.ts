@@ -6,6 +6,7 @@ import {
     categoryHint,
     categoryLabel,
     describeInputDate,
+    describeRecordDay,
     formatShortYen,
     formatYen,
     isIncoming,
@@ -181,5 +182,29 @@ describe('備えの出し入れ', () => {
             previewReserveMove(move({ source: 'investCash' }), now).message,
             '備えは¥236,000、5.6か月分。待機は¥44,500に減ります'
         );
+    });
+
+    test('上限10億円超や非有限数値を安全に防ぐ', () => {
+        assert.equal(previewReserveMove(move({ amount: 1_000_000_001 }), now).canSubmit, false);
+        assert.equal(previewReserveMove(move({ amount: Number.POSITIVE_INFINITY }), now).canSubmit, false);
+        assert.deepEqual(applyReserveMove(move({ amount: Number.NaN }), { reserve: 100, investCash: 200 }), {
+            reserve: 100,
+            investCash: 200,
+        });
+    });
+
+    test('SEC-17: applyReserveMove 単体でも残高超過を防ぎ、describeRecordDay は不正日付で — を返す', () => {
+        assert.deepEqual(applyReserveMove(move({ mode: 'withdraw', amount: 150 }), { reserve: 100, investCash: 200 }), {
+            reserve: 100,
+            investCash: 200,
+        });
+        assert.deepEqual(
+            applyReserveMove(move({ mode: 'deposit', source: 'investCash', amount: 250 }), {
+                reserve: 100,
+                investCash: 200,
+            }),
+            { reserve: 100, investCash: 200 }
+        );
+        assert.equal(describeRecordDay('invalid-date'), '—');
     });
 });

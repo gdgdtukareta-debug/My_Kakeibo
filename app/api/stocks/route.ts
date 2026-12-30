@@ -1,13 +1,80 @@
 import { MarketQuote } from '@/app/types';
 import { DEFAULT_USDJPY_FALLBACK, normalizeSymbolInput } from '@/lib/financeUtils';
+import { requireApiAuth } from '@/lib/serverAuth';
 
 const USDJPY_TICKER = 'USDJPY=X';
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const TICKER_REGEX = /^[A-Z0-9.\-=]{1,20}$/;
+const MAX_QUOTE_CACHE_ENTRIES = 500;
+const MAX_TRACKED_USERS = 1000;
+const RATE_WINDOW_MS = 60 * 1000;
+const MAX_REQ_PER_WINDOW = 60;
+const FORCE_REFRESH_COOLDOWN_MS = 60 * 1000;
 
 const quoteCache = new Map<string, { data: MarketQuote; expiresAt: number }>();
+const userUsageMap = new Map<string, { windowStart: number; count: number; lastForceRefreshAt: number }>();
 let fxCache: { rate: number; expiresAt: number } | null = null;
 let lastKnownUsdJpy: number | null = null;
+
+function setQuoteCache(ticker: string, data: MarketQuote, now: number) {
+    if (quoteCache.size >= MAX_QUOTE_CACHE_ENTRIES) {
+        for (const [k, v] of quoteCache.entries()) {
+            if (now >= v.expiresAt) {
+                quoteCache.delete(k);
+            }
+        }
+        while (quoteCache.size >= MAX_QUOTE_CACHE_ENTRIES) {
+            const oldestKey = quoteCache.keys().next().value;
+            if (!oldestKey) break;
+            quoteCache.delete(oldestKey);
+        }
+    }
+    quoteCache.delete(ticker);
+    quoteCache.set(ticker, { data, expiresAt: now + CACHE_TTL_MS });
+}
+
+function checkUserRateLimit(
+    uid: string,
+    requestedForceRefresh: boolean,
+    now: number
+): { allowed: boolean; effectiveForceRefresh: boolean } {
+    if (userUsageMap.size >= MAX_TRACKED_USERS) {
+        for (const [k, v] of userUsageMap.entries()) {
+            if (now - v.windowStart >= RATE_WINDOW_MS && now - v.lastForceRefreshAt >= FORCE_REFRESH_COOLDOWN_MS) {
+                userUsageMap.delete(k);
+            }
+        }
+        while (userUsageMap.size >= MAX_TRACKED_USERS) {
+            const oldestKey = userUsageMap.keys().next().value;
+            if (!oldestKey) break;
+            userUsageMap.delete(oldestKey);
+        }
+    }
+
+    let entry = userUsageMap.get(uid);
+    if (!entry) {
+        entry = { windowStart: now, count: 0, lastForceRefreshAt: 0 };
+        userUsageMap.set(uid, entry);
+    }
+
+    if (now - entry.windowStart >= RATE_WINDOW_MS) {
+        entry.windowStart = now;
+        entry.count = 0;
+    }
+
+    if (entry.count >= MAX_REQ_PER_WINDOW) {
+        return { allowed: false, effectiveForceRefresh: false };
+    }
+    entry.count += 1;
+
+    let effectiveForceRefresh = false;
+    if (requestedForceRefresh && now - entry.lastForceRefreshAt >= FORCE_REFRESH_COOLDOWN_MS) {
+        entry.lastForceRefreshAt = now;
+        effectiveForceRefresh = true;
+    }
+
+    return { allowed: true, effectiveForceRefresh };
+}
 
 function getFallbackQuote(fallbackPrice = 0): MarketQuote {
     const safePrice = Number.isFinite(fallbackPrice) && fallbackPrice > 0 ? fallbackPrice : 0;
@@ -55,7 +122,8 @@ function parseYahooChartJson(json: unknown, fallbackPrice = 0): MarketQuote {
         const highs = quotes.high || [];
         const lows = quotes.low || [];
 
-        let currentPrice = Number(meta.regularMarketPrice) || 0;
+        const metaPriceNum = Number(meta.regularMarketPrice);
+        let currentPrice = Number.isFinite(metaPriceNum) && metaPriceNum > 0 ? metaPriceNum : 0;
         const validCloses: number[] = [];
         const validHighs1y: number[] = [];
         const validLows1y: number[] = [];
@@ -65,26 +133,29 @@ function parseYahooChartJson(json: unknown, fallbackPrice = 0): MarketQuote {
             const h = highs[i];
             const l = lows[i];
 
-            const hasValidClose = c !== null && c !== undefined && !Number.isNaN(Number(c)) && Number(c) > 0;
-            const hasValidHigh = h !== null && h !== undefined && !Number.isNaN(Number(h)) && Number(h) > 0;
-            const hasValidLow = l !== null && l !== undefined && !Number.isNaN(Number(l)) && Number(l) > 0;
+            const closeCandidate = Number(c);
+            const highCandidate = Number(h);
+            const lowCandidate = Number(l);
+
+            const hasValidClose = c !== null && c !== undefined && Number.isFinite(closeCandidate) && closeCandidate > 0;
+            const hasValidHigh = h !== null && h !== undefined && Number.isFinite(highCandidate) && highCandidate > 0;
+            const hasValidLow = l !== null && l !== undefined && Number.isFinite(lowCandidate) && lowCandidate > 0;
 
             if (hasValidClose) {
-                const closeNum = Number(c);
-                validCloses.push(closeNum);
-                currentPrice = closeNum;
+                validCloses.push(closeCandidate);
+                currentPrice = closeCandidate;
             }
 
             if (hasValidHigh) {
-                validHighs1y.push(Number(h));
+                validHighs1y.push(highCandidate);
             } else if (hasValidClose) {
-                validHighs1y.push(Number(c));
+                validHighs1y.push(closeCandidate);
             }
 
             if (hasValidLow) {
-                validLows1y.push(Number(l));
+                validLows1y.push(lowCandidate);
             } else if (hasValidClose) {
-                validLows1y.push(Number(c));
+                validLows1y.push(closeCandidate);
             }
         }
 
@@ -180,13 +251,27 @@ function getJstTimeStr(): string {
 
 export async function POST(req: Request) {
     try {
+        const authCheck = await requireApiAuth(req);
+        if (!authCheck.ok) {
+            return Response.json({ ok: false, error: authCheck.error }, { status: authCheck.status });
+        }
+
         const body = await req.json().catch(() => null);
         if (!body || typeof body !== 'object') {
             return Response.json({ ok: false, error: 'リクエスト形式が不正です' }, { status: 400 });
         }
 
+        const nowMs = Date.now();
+        const rateCheck = checkUserRateLimit(authCheck.user.uid, Boolean(body.forceRefresh), nowMs);
+        if (!rateCheck.allowed) {
+            return Response.json(
+                { ok: false, error: '株価の取得回数が上限を超えました。1分ほど待ってから再度お試しください。' },
+                { status: 429 }
+            );
+        }
+
         const action = body.action === 'lookup' ? 'lookup' : 'batch';
-        const forceRefresh = Boolean(body.forceRefresh);
+        const forceRefresh = rateCheck.effectiveForceRefresh;
         const clientFallbackFx = typeof body.fallbackUsdJpy === 'number' ? body.fallbackUsdJpy : undefined;
 
         if (action === 'lookup') {
@@ -226,7 +311,7 @@ export async function POST(req: Request) {
                 status = res.status;
                 quote = res.quote;
                 if (!quote.isError && quote.currentPrice > 0) {
-                    quoteCache.set(norm.ticker, { data: quote, expiresAt: now + CACHE_TTL_MS });
+                    setQuoteCache(norm.ticker, quote, now);
                 }
             }
 
@@ -284,10 +369,11 @@ export async function POST(req: Request) {
 
         for (const t of rawTickers) {
             if (typeof t !== 'string') continue;
-            const upper = t.trim().toUpperCase();
-            if (!upper || seen.has(upper) || !TICKER_REGEX.test(upper)) continue;
-            seen.add(upper);
-            uniqueTickers.push(upper);
+            const norm = normalizeSymbolInput(t);
+            if (!norm.isValid || !norm.ticker || !TICKER_REGEX.test(norm.ticker)) continue;
+            if (seen.has(norm.ticker)) continue;
+            seen.add(norm.ticker);
+            uniqueTickers.push(norm.ticker);
             if (uniqueTickers.length >= 60) break;
         }
 
@@ -318,7 +404,7 @@ export async function POST(req: Request) {
                     const q = r.value.quote;
                     quotes[ticker] = q;
                     if (!q.isError && q.currentPrice > 0) {
-                        quoteCache.set(ticker, { data: q, expiresAt: Date.now() + CACHE_TTL_MS });
+                        setQuoteCache(ticker, q, Date.now());
                     }
                 } else {
                     quotes[ticker] = getFallbackQuote(0);

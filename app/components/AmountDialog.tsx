@@ -10,6 +10,8 @@ type AmountDialogProps = {
     submitLabel: string;
     onSubmit: () => void;
     onClose: () => void;
+    isSubmitting?: boolean;
+    max?: number;
 };
 
 /** 金額を1つだけ入れて実行する小さな確認画面 */
@@ -23,6 +25,8 @@ export const AmountDialog: React.FC<AmountDialogProps> = ({
     submitLabel,
     onSubmit,
     onClose,
+    isSubmitting = false,
+    max = 1000000000,
 }) => (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
         <div
@@ -41,6 +45,8 @@ export const AmountDialog: React.FC<AmountDialogProps> = ({
                     type="number"
                     inputMode="numeric"
                     min={0}
+                    max={max}
+                    step={1}
                     value={value}
                     onChange={(e) => onChange(e.target.value)}
                     placeholder={placeholder}
@@ -50,17 +56,19 @@ export const AmountDialog: React.FC<AmountDialogProps> = ({
             <div className="mt-5 flex gap-2.5">
                 <button
                     type="button"
+                    disabled={isSubmitting}
                     onClick={onClose}
-                    className="h-12 flex-1 rounded-full border border-foreground text-[15px] font-bold"
+                    className="h-12 flex-1 rounded-full border border-foreground text-[15px] font-bold disabled:opacity-50"
                 >
                     やめる
                 </button>
                 <button
                     type="button"
+                    disabled={isSubmitting}
                     onClick={onSubmit}
-                    className="h-12 flex-1 rounded-full bg-action text-[15px] font-bold text-action-on"
+                    className="h-12 flex-1 rounded-full bg-action text-[15px] font-bold text-action-on disabled:opacity-50"
                 >
-                    {submitLabel}
+                    {isSubmitting ? '処理しています' : submitLabel}
                 </button>
             </div>
         </div>

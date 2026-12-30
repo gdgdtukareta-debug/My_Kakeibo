@@ -10,6 +10,125 @@ import type {
 } from '../app/types';
 
 export const DEFAULT_USDJPY_FALLBACK = 150.0;
+export const MAX_MONEY_JPY = 1_000_000_000;
+export const MAX_STOCK_SHARES = 100_000_000;
+export const MAX_STOCK_PRICE = 1_000_000_000;
+export const MIN_GAS_PASSPHRASE_LEN = 12;
+export const MAX_GAS_PASSPHRASE_LEN = 128;
+
+export function isValidGasWebAppUrl(rawUrl: string): boolean {
+    try {
+        const u = new URL(rawUrl.trim());
+        return (
+            u.protocol === 'https:' &&
+            u.hostname === 'script.google.com' &&
+            u.username === '' &&
+            u.password === '' &&
+            /^\/macros\/s\/[A-Za-z0-9_-]{20,200}\/exec$/.test(u.pathname)
+        );
+    } catch {
+        return false;
+    }
+}
+
+export function isAllowedGasRedirectUrl(rawUrl: string, baseUrl?: string): boolean {
+    try {
+        const u = baseUrl ? new URL(rawUrl.trim(), baseUrl) : new URL(rawUrl.trim());
+        return (
+            u.protocol === 'https:' &&
+            u.username === '' &&
+            u.password === '' &&
+            (u.hostname === 'script.googleusercontent.com' || u.hostname === 'script.google.com')
+        );
+    } catch {
+        return false;
+    }
+}
+
+export function escapeCsvCell(value: string | number | undefined): string {
+    const str = String(value ?? '');
+    const safeStr = /^\s*[=+\-@\t\r\n]/.test(str) ? `'${str}` : str;
+    return `"${safeStr.replace(/"/g, '""')}"`;
+}
+
+export function formatCsvDate(iso: string): string {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('ja-JP');
+}
+
+export function splitMemoUrls(text: string): Array<{ type: 'text' | 'url'; value: string }> {
+    if (!text) return [];
+    const re = /https:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/g;
+    const parts: Array<{ type: 'text' | 'url'; value: string }> = [];
+    const pushText = (val: string) => {
+        if (!val) return;
+        const prev = parts[parts.length - 1];
+        if (prev && prev.type === 'text') {
+            prev.value += val;
+        } else {
+            parts.push({ type: 'text', value: val });
+        }
+    };
+    let lastIndex = 0;
+
+    for (const match of text.matchAll(re)) {
+        const start = match.index ?? 0;
+        const raw = match[0];
+        if (start > lastIndex) {
+            pushText(text.slice(lastIndex, start));
+        }
+
+        let candidate = raw;
+        while (candidate.length > 'https://'.length) {
+            const last = candidate[candidate.length - 1];
+            if (/[.,;:!?]/.test(last)) {
+                candidate = candidate.slice(0, -1);
+                continue;
+            }
+            if (last === ')') {
+                const opens = (candidate.match(/\(/g) || []).length;
+                const closes = (candidate.match(/\)/g) || []).length;
+                if (closes > opens) {
+                    candidate = candidate.slice(0, -1);
+                    continue;
+                }
+            }
+            if (last === ']') {
+                const opens = (candidate.match(/\[/g) || []).length;
+                const closes = (candidate.match(/\]/g) || []).length;
+                if (closes > opens) {
+                    candidate = candidate.slice(0, -1);
+                    continue;
+                }
+            }
+            break;
+        }
+
+        let isValid = false;
+        try {
+            const u = new URL(candidate);
+            isValid = u.protocol === 'https:' && Boolean(u.hostname);
+        } catch {
+            isValid = false;
+        }
+
+        if (isValid) {
+            parts.push({ type: 'url', value: candidate });
+            pushText(raw.slice(candidate.length));
+        } else {
+            pushText(raw);
+        }
+
+        lastIndex = start + raw.length;
+    }
+
+    if (lastIndex < text.length) {
+        pushText(text.slice(lastIndex));
+    }
+
+    return parts;
+}
 
 export const STRATEGY_FLOOR_ORDER: StrategyFloor[] = ['1F', '2F', '3F'];
 
@@ -128,17 +247,17 @@ export function cleanNumericString(val: unknown): string {
 export function parseOptionalNumber(val: unknown): number | null {
     if (val === '' || val === null || val === undefined) return null;
     if (typeof val === 'number') {
-        return Number.isFinite(val) ? val : null;
+        return Number.isFinite(val) && Math.abs(val) <= Number.MAX_SAFE_INTEGER ? val : null;
     }
     const cleaned = cleanNumericString(val);
     if (!cleaned) return null;
     const n = Number(cleaned);
-    return Number.isFinite(n) ? n : null;
+    return Number.isFinite(n) && Math.abs(n) <= Number.MAX_SAFE_INTEGER ? n : null;
 }
 
 export function parseOptionalPrice(val: unknown): number | null {
     const n = parseOptionalNumber(val);
-    if (n === null || n <= 0) return null;
+    if (n === null || n <= 0 || n > MAX_STOCK_PRICE) return null;
     return Math.round(n * 100) / 100;
 }
 
@@ -407,33 +526,57 @@ export function buildEnrichedStock(
     const isLegacyNonDomestic = !norm.isValid;
     const ticker = norm.isValid ? norm.ticker : '';
 
-    const fallbackPrice = stock.shares > 0 ? stock.avgPrice : 0;
-    const currentPrice = quote && !quote.isError && quote.currentPrice > 0 ? quote.currentPrice : fallbackPrice;
+    const rawFallbackPrice = stock.shares > 0 ? Number(stock.avgPrice) : 0;
+    const fallbackPrice =
+        Number.isFinite(rawFallbackPrice) && rawFallbackPrice > 0
+            ? Math.min(MAX_STOCK_PRICE, rawFallbackPrice)
+            : 0;
+    const rawCurrentPrice =
+        quote && !quote.isError && Number.isFinite(quote.currentPrice) && quote.currentPrice > 0
+            ? quote.currentPrice
+            : fallbackPrice;
+    const currentPrice = Number.isFinite(rawCurrentPrice) ? Math.min(MAX_STOCK_PRICE, Math.max(0, rawCurrentPrice)) : 0;
     const isPriceError = !quote || Boolean(quote.isError) || isLegacyNonDomestic || !(currentPrice > 0);
 
-    const week52High = quote && !quote.isError && quote.week52High > 0 ? quote.week52High : currentPrice;
-    const week52Low = quote && !quote.isError && quote.week52Low > 0 ? quote.week52Low : currentPrice;
-    const priceChange = quote && !quote.isError ? quote.priceChange || 0 : 0;
-    const priceChangePercent = quote && !quote.isError ? quote.priceChangePercent || 0 : 0;
+    const week52High =
+        quote && !quote.isError && Number.isFinite(quote.week52High) && quote.week52High > 0
+            ? Math.min(MAX_STOCK_PRICE, quote.week52High)
+            : currentPrice;
+    const week52Low =
+        quote && !quote.isError && Number.isFinite(quote.week52Low) && quote.week52Low > 0
+            ? Math.min(MAX_STOCK_PRICE, quote.week52Low)
+            : currentPrice;
+    const priceChange = quote && !quote.isError && Number.isFinite(quote.priceChange) ? quote.priceChange : 0;
+    const priceChangePercent =
+        quote && !quote.isError && Number.isFinite(quote.priceChangePercent) ? quote.priceChangePercent : 0;
 
-    const rate = Number(usdJpy) > 0 ? Number(usdJpy) : DEFAULT_USDJPY_FALLBACK;
+    const rate = Number.isFinite(Number(usdJpy)) && Number(usdJpy) > 0 ? Number(usdJpy) : DEFAULT_USDJPY_FALLBACK;
     const fx = isUS ? rate : 1;
 
-    const isHeld = stock.sheetTarget === 'held' && Number(stock.shares) > 0;
-    const shares = isHeld ? Number(stock.shares) || 0 : 0;
-    const avgPrice = isHeld ? Number(stock.avgPrice) || 0 : 0;
+    const rawShares = Number(stock.shares);
+    const isHeld = stock.sheetTarget === 'held' && Number.isFinite(rawShares) && rawShares > 0;
+    const shares = isHeld ? Math.min(MAX_STOCK_SHARES, Math.max(0, rawShares)) : 0;
+    const rawAvgPrice = Number(stock.avgPrice);
+    const avgPrice = isHeld && Number.isFinite(rawAvgPrice) ? Math.min(MAX_STOCK_PRICE, Math.max(0, rawAvgPrice)) : 0;
 
-    const currentPriceJpy = Math.round(currentPrice * fx);
-    const avgPriceJpy = Math.round(avgPrice * fx);
-    const valuationJpy = isHeld ? Math.round(currentPrice * shares * fx) : 0;
-    const costJpy = isHeld ? Math.round(avgPrice * shares * fx) : 0;
-    const profitJpy = isHeld ? valuationJpy - costJpy : 0;
-    const profitRate = isHeld && costJpy > 0 ? roundNum((profitJpy / costJpy) * 100, 1) : 0;
+    const currentPriceJpyRaw = Math.round(currentPrice * fx);
+    const currentPriceJpy = Number.isFinite(currentPriceJpyRaw) ? currentPriceJpyRaw : 0;
+    const avgPriceJpyRaw = Math.round(avgPrice * fx);
+    const avgPriceJpy = Number.isFinite(avgPriceJpyRaw) ? avgPriceJpyRaw : 0;
+    const valuationJpyRaw = isHeld ? Math.round(currentPrice * shares * fx) : 0;
+    const valuationJpy = Number.isFinite(valuationJpyRaw) ? valuationJpyRaw : 0;
+    const costJpyRaw = isHeld ? Math.round(avgPrice * shares * fx) : 0;
+    const costJpy = Number.isFinite(costJpyRaw) ? costJpyRaw : 0;
+    const profitJpyRaw = isHeld ? valuationJpy - costJpy : 0;
+    const profitJpy = Number.isFinite(profitJpyRaw) ? profitJpyRaw : 0;
+    const profitRate = isHeld && costJpy > 0 && Number.isFinite(profitJpy / costJpy) ? roundNum((profitJpy / costJpy) * 100, 1) : 0;
 
-    const dividend = Number(stock.dividend) || 0;
+    const rawDividend = Number(stock.dividend);
+    const dividend = Number.isFinite(rawDividend) ? Math.min(MAX_STOCK_PRICE, Math.max(0, rawDividend)) : 0;
     const annualDividendRaw = isHeld ? dividend * shares : 0;
-    const annualDividend = roundNum(annualDividendRaw, 2);
-    const annualDividendJpy = isHeld ? Math.round(annualDividendRaw * fx) : 0;
+    const annualDividend = Number.isFinite(annualDividendRaw) ? roundNum(annualDividendRaw, 2) : 0;
+    const annualDividendJpyRaw = isHeld ? Math.round(annualDividendRaw * fx) : 0;
+    const annualDividendJpy = Number.isFinite(annualDividendJpyRaw) ? annualDividendJpyRaw : 0;
 
     const rawDropFromAvg = isHeld && avgPrice > 0 && currentPrice > 0 ? ((currentPrice - avgPrice) / avgPrice) * 100 : 0;
     const dropFromAvg = isHeld && avgPrice > 0 && currentPrice > 0 ? roundNum(rawDropFromAvg, 1) : 0;
@@ -524,16 +667,36 @@ export function formatPct(v: number | null | undefined, digits = 2): string {
     return Number(v).toFixed(digits) + '%';
 }
 
-export function sanitizeForFirestore<T>(obj: T): T {
+const MAX_SANITIZE_DEPTH = 20;
+
+function isUnsafeObjectKey(key: string): boolean {
+    return (
+        key === '__proto__' ||
+        key === 'constructor' ||
+        key === 'prototype' ||
+        (key.startsWith('__') && key.endsWith('__'))
+    );
+}
+
+export function sanitizeForFirestore<T>(obj: T, depth = 0): T {
+    if (depth > MAX_SANITIZE_DEPTH) return null as unknown as T;
     if (obj === undefined) return null as unknown as T;
+    if (typeof obj === 'number') {
+        return (Number.isFinite(obj) ? obj : 0) as unknown as T;
+    }
     if (obj === null || typeof obj !== 'object') return obj;
     if (Array.isArray(obj)) {
-        return obj.map((item) => sanitizeForFirestore(item)) as unknown as T;
+        return obj.map((item) => sanitizeForFirestore(item, depth + 1)) as unknown as T;
     }
     const out: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-        if (v !== undefined) {
-            out[k] = sanitizeForFirestore(v);
+        if (v !== undefined && !isUnsafeObjectKey(k)) {
+            Object.defineProperty(out, k, {
+                value: sanitizeForFirestore(v, depth + 1),
+                enumerable: true,
+                configurable: true,
+                writable: true,
+            });
         }
     }
     return out as T;
@@ -545,7 +708,9 @@ export function calculateNisaReservedAmount(
     nextPayday: Date,
     now: Date
 ): number {
-    if (!nisaSettings || !nisaSettings.enabled || !(nisaSettings.amount > 0)) return 0;
+    const rawAmt = Number(nisaSettings?.amount);
+    if (!nisaSettings || !nisaSettings.enabled || !Number.isFinite(rawAmt) || rawAmt <= 0) return 0;
+    const safeAmt = Math.min(MAX_MONEY_JPY, Math.floor(rawAmt));
     const nisaDay = Math.max(1, Math.min(31, Math.floor(Number(nisaSettings.day) || 1)));
 
     const startZero = new Date(targetPayday.getFullYear(), targetPayday.getMonth(), targetPayday.getDate());
@@ -572,7 +737,7 @@ export function calculateNisaReservedAmount(
             if (nisaSettings.lastProcessedMonth === currentMonthKey && scheduledMonthKey === currentMonthKey) {
                 return 0;
             }
-            return Math.floor(nisaSettings.amount);
+            return safeAmt;
         }
         cursor.setMonth(cursor.getMonth() + 1);
     }
