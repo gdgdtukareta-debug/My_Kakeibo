@@ -25,7 +25,7 @@ import {
 } from '@/lib/financeUtils';
 import { StockGroup, groupStocks } from '@/lib/stockDisplay';
 import { Icon } from '../icons';
-import { BUTTON_MAIN, BUTTON_SUB, Field, INPUT, TEXT_BUTTON } from '../ui';
+import { BUTTON_MAIN, BUTTON_SUB, Field, INPUT, TEXT_BUTTON, useToast } from '../ui';
 import { AddWatchDialog } from './AddWatchDialog';
 import { BalanceBoard, FloorFilterValue } from './BalanceBoard';
 import { GasSyncPanel, SyncMergeMode } from './GasSyncPanel';
@@ -209,7 +209,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
     const [watchFloorFilter, setWatchFloorFilter] = useState<FloorFilterValue>('all');
     const [watchMarketFilter, setWatchMarketFilter] = useState<MarketFilter>('all');
     const [watchSort, setWatchSort] = useState<WatchSort>('near');
-    const [toastMsg, setToastMsg] = useState<string>('');
+    const { toast, showToast } = useToast();
 
     const [tradeModal, setTradeModal] = useState<TradeModalState>({
         open: false,
@@ -220,13 +220,6 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
     const [isAddingWatch, setIsAddingWatch] = useState(false);
     const [showFilters, setShowFilters] = useState(false);
-
-    const showToast = (msg: string) => {
-        setToastMsg(msg);
-        setTimeout(() => {
-            setToastMsg((prev) => (prev === msg ? '' : prev));
-        }, 3800);
-    };
 
     const rate = usdJpy > 0 ? usdJpy : DEFAULT_USDJPY_FALLBACK;
 
@@ -480,14 +473,7 @@ export const FinanceView: React.FC<FinanceViewProps> = ({
 
     return (
         <div className="grid grid-cols-1 gap-7 md:grid-cols-2 md:items-start md:gap-12">
-            {toastMsg && (
-                <p
-                    role="status"
-                    className="fixed bottom-24 left-1/2 z-[60] w-max max-w-[92vw] -translate-x-1/2 rounded-[20px] bg-action px-5 py-3 text-center text-sm font-bold text-action-on"
-                >
-                    {toastMsg}
-                </p>
-            )}
+            {toast}
 
             <div>
                 <div className="flex items-center justify-between">

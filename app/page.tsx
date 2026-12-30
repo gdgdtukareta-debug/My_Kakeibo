@@ -4,10 +4,11 @@ import { db, auth } from '../lib/firebase';
 import { doc, getDoc, updateDoc, setDoc } from 'firebase/firestore';
 import { signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged, User } from 'firebase/auth';
 import { SettingsModal, ResetValuesState } from './components/SettingsModal';
-import { BUTTON_SUB, Dialog } from './components/ui';
+import { BUTTON_SUB, Dialog, useToast } from './components/ui';
 import { AmountDialog } from './components/AmountDialog';
 import { EditTransactionModal } from './components/EditTransactionModal';
 import { FinanceView } from './components/finance/FinanceView';
+import { TradeModal, TradeModalState } from './components/finance/TradeAndDividendModals';
 import { SyncMergeMode } from './components/finance/GasSyncPanel';
 import { Icon, IconName } from './components/icons';
 import { MonthlyBalances, SpendingBreakdown, SpendingItem } from './components/record/MonthlySections';
@@ -61,6 +62,7 @@ import {
     normalizeSymbolInput,
     parseStrategyFloors,
     sanitizeForFirestore,
+    sortHeldStocks,
 } from '../lib/financeUtils';
 
 // --- 休日・祝日判定と給料日計算ロジック ---
@@ -239,7 +241,7 @@ const HelpGuide = () => (
         </div>
         <div>
             <h4 className="font-bold text-sm mb-2">株を記録する</h4>
-            <p>画面下の「株」で売買や配当金を登録すると、投資の待機資金と資産額も自動で更新されます。</p>
+            <p>記録画面で「投資」を選んで「買った」「売った」を押すか、画面下の「株」から登録します。投資の待機と資産額も自動で更新されます。</p>
         </div>
     </div>
 );
@@ -984,8 +986,7 @@ export default function Home() {
     const effectiveNisaTrustValue = nisaTrustValue !== null ? nisaTrustValue : nisaTrustCost;
     const totalAssetInvestment = stockSummary.valuation + effectiveNisaTrustValue;
 
-    // 株管理ナビゲーション用バッジ件数（保有株［買い増し対象］の到達件数 ＋ 購入検討の到達件数）
-    const financeHitCount = useMemo(() => {
+    const [enrichedHeld, enrichedWatch] = useMemo(() => {
         const rate = usdJpy > 0 ? usdJpy : DEFAULT_USDJPY_FALLBACK;
         const enrichList = (list: StockItem[] | undefined) =>
             (list || []).map((s) => {
@@ -993,10 +994,30 @@ export default function Home() {
                 const q = norm.ticker ? marketQuotes[norm.ticker] : undefined;
                 return buildEnrichedStock(s, q, rate);
             });
-        const enrichedHeld = enrichList(portfolio.heldStocks);
-        const enrichedWatch = enrichList(portfolio.watchStocks);
-        return calcFinanceNavBadgeCount(enrichedHeld, enrichedWatch);
+        return [sortHeldStocks(enrichList(portfolio.heldStocks)), enrichList(portfolio.watchStocks)];
     }, [portfolio.heldStocks, portfolio.watchStocks, marketQuotes, usdJpy]);
+
+    // 株管理ナビゲーション用バッジ件数（保有株［買い増し対象］の到達件数 ＋ 購入検討の到達件数）
+    const financeHitCount = useMemo(
+        () => calcFinanceNavBadgeCount(enrichedHeld, enrichedWatch),
+        [enrichedHeld, enrichedWatch]
+    );
+
+    // 記録画面から開く、株の売買の入力
+    const [tradeModal, setTradeModal] = useState<TradeModalState>({ open: false, mode: 'existing', selectedKey: '' });
+    const { toast, showToast } = useToast();
+    const openStockTrade = (side: 'buy' | 'sell') => {
+        if (side === 'sell' && enrichedHeld.length === 0) {
+            showToast('売れる株がまだ登録されていません');
+            return;
+        }
+        const hasStocks = enrichedHeld.length + enrichedWatch.length > 0;
+        setTradeModal({
+            open: true,
+            mode: side === 'sell' ? 'sell' : hasStocks ? 'existing' : 'new',
+            selectedKey: '',
+        });
+    };
 
     // --- 通常の支出・収入入力 ---
     const handlePayment = async () => {
@@ -2419,7 +2440,7 @@ export default function Home() {
                 {isRecoverModalOpen && (
                     <AmountDialog
                         title="投資信託から待機へ戻す"
-                        description={`いまの投資信託は${formatYen(effectiveNisaTrustValue)}です。株を売ったときは「株」の画面で記録します。`}
+                        description={`いまの投資信託は${formatYen(effectiveNisaTrustValue)}です。株を売ったときは、記録画面の「株の売買」で記録します。`}
                         label="戻す金額"
                         value={recoverAmount}
                         onChange={setRecoverAmount}
@@ -2461,6 +2482,7 @@ export default function Home() {
                         editForm={editForm}
                         setEditForm={setEditForm}
                         currentCategories={currentCategories}
+                        isStock={editIndex !== null && Boolean(history[editIndex]?.stockSymbol)}
                         handleUpdateTransaction={handleUpdateTransaction}
                         setIsEditModalOpen={setIsEditModalOpen}
                         onDelete={() => {
@@ -2468,6 +2490,20 @@ export default function Home() {
                         }}
                     />
                 )}
+
+                <TradeModal
+                    state={tradeModal}
+                    heldStocks={enrichedHeld}
+                    watchStocks={enrichedWatch}
+                    usdJpy={usdJpy > 0 ? usdJpy : DEFAULT_USDJPY_FALLBACK}
+                    isFxFallback={isFxFallback}
+                    availableForStock={availableForStock}
+                    onClose={() => setTradeModal((prev) => ({ ...prev, open: false }))}
+                    onSubmitBuyExisting={async (params) => showToast(await handleTradeBuyExisting(params))}
+                    onSubmitSell={async (params) => showToast(await handleTradeSell(params))}
+                    onSubmitNew={async (params) => showToast(await handleTradeNew(params))}
+                />
+                {toast}
 
                 {isSettingMode ? (
                     <SettingsModal
@@ -2640,6 +2676,7 @@ export default function Home() {
                                     hasPool: targetItem !== null,
                                 })}
                                 onSubmit={handlePayment}
+                                onTradeStock={selectedWallet === 'invest' ? openStockTrade : undefined}
                                 onOpenGuide={
                                     isTactics && selectedWallet !== 'invest'
                                         ? () => setTacticsGuideType(selectedWallet === 'life' ? 'uncontrol' : 'control')

@@ -1,10 +1,11 @@
 import React from 'react';
-import { categoryLabel } from '@/lib/wallets';
+import { categoryOptionLabel } from '@/lib/wallets';
 
 type EditTransactionModalProps = {
     editForm: { amount: number; category: string; memo: string; date: string };
     setEditForm: (form: { amount: number; category: string; memo: string; date: string }) => void;
     currentCategories: string[];
+    isStock: boolean;
     handleUpdateTransaction: () => void;
     setIsEditModalOpen: (val: boolean) => void;
     onDelete: () => void;
@@ -16,6 +17,7 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
     editForm,
     setEditForm,
     currentCategories,
+    isStock,
     handleUpdateTransaction,
     setIsEditModalOpen,
     onDelete,
@@ -71,7 +73,7 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
                         >
                             {options.map((c) => (
                                 <option key={c} value={c}>
-                                    {categoryLabel(c)}
+                                    {categoryOptionLabel(c, isStock)}
                                 </option>
                             ))}
                         </select>

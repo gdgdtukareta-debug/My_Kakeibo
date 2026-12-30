@@ -3,7 +3,9 @@ import test, { describe } from 'node:test';
 
 import {
     applyReserveMove,
+    categoryHint,
     categoryLabel,
+    categoryOptionLabel,
     describeInputDate,
     formatShortYen,
     formatYen,
@@ -52,6 +54,25 @@ describe('カテゴリと財布の対応', () => {
     test('知らないカテゴリは生活費として扱い、名前はそのまま出す', () => {
         assert.equal(placeOfCategory('昔のカテゴリ'), 'life');
         assert.equal(categoryLabel('昔のカテゴリ'), '昔のカテゴリ');
+        assert.equal(categoryHint('昔のカテゴリ'), undefined);
+    });
+
+    test('臨時収入は特別費と投資の両方で選べ、行き先で見分けられる', () => {
+        for (const wallet of ['free', 'invest'] as const) {
+            const labels = walletCategories(wallet, { isTactics: false, hasPool: true }).map((c) => categoryLabel(c));
+            assert.ok(labels.includes('臨時収入'), wallet);
+        }
+        assert.equal(categoryOptionLabel('積立取崩'), '臨時収入（特別費へ）');
+        assert.equal(categoryOptionLabel('臨時収入'), '臨時収入（投資へ）');
+        assert.equal(recordActionLabel('積立取崩', routing), '特別費に入れる');
+    });
+
+    test('同じカテゴリでも、株と投資信託を呼び分ける', () => {
+        assert.equal(categoryLabel('投資'), '投信を買う');
+        assert.equal(categoryLabel('投資', true), '株を買う');
+        assert.equal(categoryLabel('投資回収'), '投信を売る');
+        assert.equal(categoryLabel('投資回収', true), '株を売る');
+        assert.equal(categoryLabel('配当金', true), '配当金');
     });
 });
 

@@ -1,4 +1,4 @@
-import React, { useId } from 'react';
+import React, { useId, useState } from 'react';
 
 export const INPUT = 'h-12 w-full min-w-0 rounded-xl bg-field px-3 text-base text-foreground placeholder:text-sub/70';
 export const BUTTON_MAIN =
@@ -120,6 +120,24 @@ export const SplitSlider = ({
         />
     </div>
 );
+
+/** 記録できたことなどを、画面の下に短い時間だけ出す */
+export const useToast = () => {
+    const [message, setMessage] = useState('');
+    const showToast = (next: string) => {
+        setMessage(next);
+        setTimeout(() => setMessage((prev) => (prev === next ? '' : prev)), 3800);
+    };
+    const toast = message && (
+        <p
+            role="status"
+            className="fixed bottom-24 left-1/2 z-[60] w-max max-w-[92vw] -translate-x-1/2 rounded-[20px] bg-action px-5 py-3 text-center text-sm font-bold text-action-on"
+        >
+            {message}
+        </p>
+    );
+    return { toast, showToast };
+};
 
 export const Dialog = ({
     title,
