@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { EnrichedStock, StockSheetTarget } from '@/app/types';
-import { STRATEGY_FLOORS, formatJpy, formatNativePrice, formatPct } from '@/lib/financeUtils';
+import { STRATEGY_FLOORS, formatJpy, formatNativePrice, formatPct, splitMemoUrls } from '@/lib/financeUtils';
 import { stockReason } from '@/lib/stockDisplay';
 import { Icon } from '../icons';
 import { Switch } from '../ui';
@@ -29,21 +29,32 @@ const toneOf = (value: number) => (value < 0 ? 'text-alert' : '');
 
 const MemoText = ({ text }: { text: string }) => (
     <>
-        {text.split(/(https:\/\/[^\s　]+)/g).map((part, index) =>
-            part.startsWith('https://') ? (
+        {splitMemoUrls(text).map((part, index) => {
+            if (part.type !== 'url') return <React.Fragment key={index}>{part.value}</React.Fragment>;
+            let host = '';
+            try {
+                host = new URL(part.value).hostname;
+            } catch {
+                return <React.Fragment key={index}>{part.value}</React.Fragment>;
+            }
+            return (
                 <a
                     key={index}
-                    href={part}
+                    href={part.value}
                     target="_blank"
                     rel="noopener noreferrer"
+                    onClick={(e) => {
+                        const ok = window.confirm(
+                            `外部サイト（${host}）を新しいタブで開きますか？\n\n${part.value}`
+                        );
+                        if (!ok) e.preventDefault();
+                    }}
                     className="break-all underline underline-offset-4"
                 >
-                    {part}
+                    {part.value}
                 </a>
-            ) : (
-                part
-            )
-        )}
+            );
+        })}
     </>
 );
 

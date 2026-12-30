@@ -8,6 +8,7 @@ import {
     normalizeZoneRange,
     parseStrategyFloors,
 } from '@/lib/financeUtils';
+import { getAuthJsonHeaders } from '@/lib/clientAuth';
 import { BUTTON_MAIN, BUTTON_SUB, Dialog, Field, INPUT, Segmented } from '../ui';
 import { EMPTY_STOCK_FORM, SectorInput, StockFields, StockForm, readStockNumbers } from './StockFields';
 
@@ -56,12 +57,35 @@ export const AddWatchDialog = ({
         setMarket(norm.market === 'US' ? 'US' : 'JP');
         setIsLookingUp(true);
         try {
+            const headers = await getAuthJsonHeaders();
             const res = await fetch('/api/stocks', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers,
                 body: JSON.stringify({ action: 'lookup', code: norm.cleanSymbol, hint: market }),
             });
-            const data: Lookup = await res.json();
+            const data: Lookup = await res.json().catch(() => ({
+                found: false,
+                symbol: norm.cleanSymbol,
+                isUS: norm.isUS,
+                name: '',
+                currentPrice: 0,
+                week52High: 0,
+                week52Low: 0,
+                error: '株価情報の取得に失敗しました。',
+            }));
+            if (!res.ok) {
+                setLookup({
+                    found: false,
+                    symbol: norm.cleanSymbol,
+                    isUS: norm.isUS,
+                    name: '',
+                    currentPrice: 0,
+                    week52High: 0,
+                    week52Low: 0,
+                    error: data.error || 'ログイン状態を確認してからもう一度お試しください。',
+                });
+                return;
+            }
             setLookup(data);
             if (data.found) {
                 setMarket(data.isUS ? 'US' : 'JP');
@@ -112,25 +136,27 @@ export const AddWatchDialog = ({
                 symbol: norm.cleanSymbol,
                 isUS: norm.isUS,
                 currency: norm.isUS ? 'USD' : 'JPY',
-                name: form.name.trim() || foundName || norm.cleanSymbol,
-                account: account.trim() || '購入検討中',
+                name: (form.name.trim() || foundName || norm.cleanSymbol).slice(0, 100),
+                account: (account.trim() || '購入検討中').slice(0, 50),
                 shares: 0,
                 sharesUnit: '株',
                 avgPrice: 0,
                 priceUnit: norm.priceUnit,
                 dividend: numbers.dividend,
                 isTarget: false,
-                memo: form.memo.trim(),
+                memo: form.memo.trim().slice(0, 500),
                 probeLow: probe.low,
                 probeHigh: probe.high,
                 coreLow: core.low,
                 coreHigh: core.high,
                 strategyFloors: parseStrategyFloors(form.floors),
-                sector: form.sector.trim(),
+                sector: form.sector.trim().slice(0, 50),
                 purchaseDate: '',
                 exitPrice: numbers.exitPrice,
             });
             onClose();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : '銘柄の追加に失敗しました。通信環境を確認してください。');
         } finally {
             setIsAdding(false);
         }
@@ -146,12 +172,14 @@ export const AddWatchDialog = ({
                             <input
                                 type="text"
                                 autoCapitalize="characters"
+                                maxLength={20}
                                 className={`${INPUT} uppercase placeholder:normal-case`}
                                 placeholder={isUS ? '例：VYM' : '例：8306'}
                                 value={code}
                                 onChange={(e) => {
-                                    setCode(e.target.value);
-                                    const norm = normalizeSymbolInput(e.target.value, market);
+                                    const next = e.target.value.slice(0, 20);
+                                    setCode(next);
+                                    const norm = normalizeSymbolInput(next, market);
                                     if (norm.isValid && norm.market !== 'UNKNOWN') setMarket(norm.market);
                                 }}
                             />
@@ -181,9 +209,10 @@ export const AddWatchDialog = ({
                 <Field label="銘柄名">
                     <input
                         type="text"
+                        maxLength={100}
                         className={INPUT}
                         value={form.name}
-                        onChange={(e) => update({ name: e.target.value })}
+                        onChange={(e) => update({ name: e.target.value.slice(0, 100) })}
                     />
                 </Field>
                 <StockFields
@@ -205,10 +234,11 @@ export const AddWatchDialog = ({
                     <Field label="買う予定の口座">
                         <input
                             type="text"
+                            maxLength={50}
                             className={INPUT}
                             placeholder="例：NISA"
                             value={account}
-                            onChange={(e) => setAccount(e.target.value)}
+                            onChange={(e) => setAccount(e.target.value.slice(0, 50))}
                         />
                     </Field>
                 </div>

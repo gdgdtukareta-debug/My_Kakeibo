@@ -1,22 +1,33 @@
 /**
  * ====================================================================
- * 家計簿アプリ連携用：別プロジェクト専用・双方向ブリッジ (ReadOnlyBridge.gs)
+ * 家計簿アプリ連携用：別プロジェクト専用・双方向ブリッジ (StockSyncBridge.gs)
  * ====================================================================
  * 【大切なお知らせ】
- * 既存のFinanceアプリのプロジェクト（Code.gs）には絶対に貼らないでください。
+ * 既存のFinanceアプリのプロジェクト（コード.gs）には絶対に貼らないでください。
  * 必ず https://script.google.com で「新しいプロジェクト」を作成し、
  * その中のコードをすべて消して、この中身をそのまま貼り付けてください。
  *
  * ・ブラウザでURLを直接開いても資産や画面は一切表示されません。
  * ・合言葉が一致したときだけ、シート1・2・4の読み取り、または
- *   シート1・2（1〜19列目）の更新を行います。シート4は書き込みません。
+ *   シート1・2（1〜19列目）の更新（上書き）を行います。シート4は書き込みません。
+ * ・安全のため、空データ（0件）による書き込み上書きは拒否されます。
  *
  * 【重要】下の2つを必ずご自身のものに書き換えてから保存・デプロイしてください。
+ * ※より安全な方法として、GASの「プロジェクトの設定 → スクリプト プロパティ」に
+ *   TARGET_SPREADSHEET_ID と BRIDGE_PASSPHRASE を登録すれば、コードに直接書かずに使えます。
  * ====================================================================
  */
 
 const TARGET_SPREADSHEET = 'ここにスプレッドシートのURLまたはIDを入れてください';
-const BRIDGE_PASSPHRASE = 'ここに好きな合言葉を入れてください';
+const BRIDGE_PASSPHRASE = 'ここに12文字以上の好きな合言葉を入れてください';
+
+const BRIDGE_PLACEHOLDER_PASS_OLD = 'ここに好きな合言葉を入れてください';
+const BRIDGE_PLACEHOLDER_PASS_NEW = 'ここに12文字以上の好きな合言葉を入れてください';
+const BRIDGE_MIN_PASSPHRASE_LEN = 12;
+const BRIDGE_MAX_ROWS_PER_SHEET = 500;
+const BRIDGE_MAX_FAIL_ATTEMPTS = 5;
+const BRIDGE_LOCK_SECONDS = 600; // 10分
+const BRIDGE_FAIL_CACHE_KEY = 'BRIDGE_AUTH_FAIL_COUNT';
 
 function doGet() {
   return ContentService
@@ -35,17 +46,40 @@ function doPost(e) {
     }
 
     const configuredPass = bridge_getConfiguredPassphrase();
-    if (!configuredPass || configuredPass === 'ここに好きな合言葉を入れてください') {
+    if (
+      !configuredPass ||
+      configuredPass === BRIDGE_PLACEHOLDER_PASS_OLD ||
+      configuredPass === BRIDGE_PLACEHOLDER_PASS_NEW
+    ) {
       return bridge_jsonResponse({
         ok: false,
-        error: 'GAS側の合言葉がまだ初期値のままです。BRIDGE_PASSPHRASE を好きな文字に書き換えてから再デプロイしてください。'
+        error: 'GAS側の合言葉がまだ初期値のままです。BRIDGE_PASSPHRASE を12文字以上の好きな文字に書き換えてから再デプロイしてください。'
+      });
+    }
+
+    if (configuredPass.length < BRIDGE_MIN_PASSPHRASE_LEN) {
+      return bridge_jsonResponse({
+        ok: false,
+        error: '合言葉は12文字以上の推測されにくい文字にしてから再デプロイしてください。'
+      });
+    }
+
+    const cache = CacheService.getScriptCache();
+    const failCount = Number(cache.get(BRIDGE_FAIL_CACHE_KEY) || '0');
+    if (failCount >= BRIDGE_MAX_FAIL_ATTEMPTS) {
+      return bridge_jsonResponse({
+        ok: false,
+        error: '試行回数が上限を超えました。10分ほど待ってから再度お試しください。'
       });
     }
 
     const token = req && req.token !== undefined && req.token !== null ? String(req.token).trim() : '';
-    if (!token || token !== configuredPass) {
+    if (!token || !bridge_constantTimeEquals(token, configuredPass)) {
+      cache.put(BRIDGE_FAIL_CACHE_KEY, String(failCount + 1), BRIDGE_LOCK_SECONDS);
       return bridge_jsonResponse({ ok: false, error: '合言葉が一致しません。' });
     }
+
+    cache.remove(BRIDGE_FAIL_CACHE_KEY);
 
     const spreadsheetId = bridge_getConfiguredSpreadsheetId();
     if (!spreadsheetId) {
@@ -62,7 +96,19 @@ function doPost(e) {
       const sheetsData = req && req.sheetsData && typeof req.sheetsData === 'object' ? req.sheetsData : {};
       const written = {};
 
-      if (Array.isArray(sheetsData.held)) {
+      if (sheetsData.held !== undefined) {
+        if (!Array.isArray(sheetsData.held) || sheetsData.held.length === 0) {
+          return bridge_jsonResponse({
+            ok: false,
+            error: '安全のため、空のデータ（0件）でスプレッドシートを上書きすることはできません。'
+          });
+        }
+        if (sheetsData.held.length > BRIDGE_MAX_ROWS_PER_SHEET) {
+          return bridge_jsonResponse({
+            ok: false,
+            error: '送信件数が上限（' + BRIDGE_MAX_ROWS_PER_SHEET + '件）を超えています。'
+          });
+        }
         const heldSheet = ss.getSheets()[0];
         if (!heldSheet) {
           return bridge_jsonResponse({ ok: false, error: 'シート1（保有銘柄）が見つかりませんでした。' });
@@ -70,7 +116,19 @@ function doPost(e) {
         written.held = bridge_writeSheetRows(heldSheet, sheetsData.held);
       }
 
-      if (Array.isArray(sheetsData.watch)) {
+      if (sheetsData.watch !== undefined) {
+        if (!Array.isArray(sheetsData.watch) || sheetsData.watch.length === 0) {
+          return bridge_jsonResponse({
+            ok: false,
+            error: '安全のため、空のデータ（0件）でスプレッドシートを上書きすることはできません。'
+          });
+        }
+        if (sheetsData.watch.length > BRIDGE_MAX_ROWS_PER_SHEET) {
+          return bridge_jsonResponse({
+            ok: false,
+            error: '送信件数が上限（' + BRIDGE_MAX_ROWS_PER_SHEET + '件）を超えています。'
+          });
+        }
         const watchSheet = ss.getSheetByName('シート2');
         if (!watchSheet) {
           return bridge_jsonResponse({ ok: false, error: '「シート2」（購入検討）が見つかりませんでした。' });
@@ -106,11 +164,23 @@ function doPost(e) {
 
     return bridge_jsonResponse(result);
   } catch (err) {
+    console.error(err);
     return bridge_jsonResponse({
       ok: false,
-      error: 'スプレッドシートの処理中にエラーが発生しました: ' + (err && err.message ? err.message : String(err))
+      error: 'スプレッドシートの処理中にエラーが発生しました。設定やシート名を確認してください。'
     });
   }
+}
+
+function bridge_constantTimeEquals(a, b) {
+  const hashA = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(a), Utilities.Charset.UTF_8);
+  const hashB = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(b), Utilities.Charset.UTF_8);
+  let diff = hashA.length ^ hashB.length;
+  const len = Math.min(hashA.length, hashB.length);
+  for (let i = 0; i < len; i++) {
+    diff |= (hashA[i] & 0xff) ^ (hashB[i] & 0xff);
+  }
+  return diff === 0;
 }
 
 function bridge_getConfiguredSpreadsheetId() {
@@ -154,7 +224,8 @@ function bridge_readSheetRows(sheet) {
   if (lastRow < 2) return [];
 
   const maxCols = Math.max(19, sheet.getLastColumn());
-  const values = sheet.getRange(2, 1, lastRow - 1, Math.min(maxCols, 19)).getValues();
+  const readCount = Math.min(lastRow - 1, BRIDGE_MAX_ROWS_PER_SHEET);
+  const values = sheet.getRange(2, 1, readCount, Math.min(maxCols, 19)).getValues();
   const rows = [];
 
   for (let i = 0; i < values.length; i++) {
@@ -189,16 +260,13 @@ function bridge_readSheetRows(sheet) {
 }
 
 function bridge_writeSheetRows(sheet, rows) {
-  const lastRow = sheet.getLastRow();
-  if (lastRow >= 2) {
-    sheet.getRange(2, 1, lastRow - 1, 19).clearContent();
-  }
   if (!Array.isArray(rows) || rows.length === 0) {
-    return 0;
+    throw new Error('Empty rows rejected');
   }
 
   const values = [];
-  for (let i = 0; i < rows.length; i++) {
+  const count = Math.min(rows.length, BRIDGE_MAX_ROWS_PER_SHEET);
+  for (let i = 0; i < count; i++) {
     const item = rows[i] || {};
     values.push([
       bridge_safeSheetText(item.type),
@@ -223,18 +291,26 @@ function bridge_writeSheetRows(sheet, rows) {
     ]);
   }
 
+  // 先に新しいデータを書き込み、余った下の行だけを消す（途中失敗による全消去を防止）
   sheet.getRange(2, 1, values.length, 19).setValues(values);
+
+  const lastRow = sheet.getLastRow();
+  const newLastRow = 1 + values.length;
+  if (lastRow > newLastRow) {
+    sheet.getRange(newLastRow + 1, 1, lastRow - newLastRow, 19).clearContent();
+  }
+
   return values.length;
 }
 
 function bridge_safeSheetText(val) {
   if (val === null || val === undefined) return '';
-  const str = String(val).trim();
-  if (!str) return '';
-  if (/^[=+\-@\t\r]/.test(str)) {
-    return "'" + str;
+  const rawStr = String(val);
+  if (!rawStr.trim()) return '';
+  if (/^\s*[=+\-@\t\r\n]/.test(rawStr)) {
+    return "'" + rawStr.trim();
   }
-  return str;
+  return rawStr.trim();
 }
 
 function bridge_cleanText(val) {

@@ -2,17 +2,81 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
+    function isOwner(userId) {
+      // ※自分専用・家族専用に限定したい場合は、ここに許可UIDやメールアドレス条件を追加してください。
+      // 例: return request.auth != null && request.auth.uid == userId && request.auth.uid in ['あなたのUID'];
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function isSafeMoney(val) {
+      return val is number && val >= -1000000000000 && val <= 1000000000000;
+    }
+
+    function hasValidMoneyFields(data) {
+      return (!('savings_balance' in data) || isSafeMoney(data.savings_balance))
+        && (!('defense_fund_balance' in data) || isSafeMoney(data.defense_fund_balance))
+        && (!('invest_cash_balance' in data) || isSafeMoney(data.invest_cash_balance))
+        && (!('invest_stock_balance' in data) || isSafeMoney(data.invest_stock_balance))
+        && (!('nisa_trust_cost' in data) || isSafeMoney(data.nisa_trust_cost))
+        && (!('investment_balance' in data) || isSafeMoney(data.investment_balance))
+        && (!('nisa_trust_value' in data) || data.nisa_trust_value == null || isSafeMoney(data.nisa_trust_value));
+    }
+
+    function hasValidCollections(data) {
+      return (!('history' in data) || (data.history is list && data.history.size() <= 5000))
+        && (!('subscriptions' in data) || (data.subscriptions is list && data.subscriptions.size() <= 200))
+        && (!('monthlyBalances' in data) || (data.monthlyBalances is list && data.monthlyBalances.size() <= 1200))
+        && (!('archives' in data) || (data.archives is map && data.archives.size() <= 240))
+        && (!('settings' in data) || (data.settings is map && data.settings.size() <= 40))
+        && (!('portfolio' in data) || (
+          data.portfolio is map
+          && data.portfolio.size() <= 20
+          && (!('heldStocks' in data.portfolio) || (data.portfolio.heldStocks is list && data.portfolio.heldStocks.size() <= 1000))
+          && (!('watchStocks' in data.portfolio) || (data.portfolio.watchStocks is list && data.portfolio.watchStocks.size() <= 1000))
+          && (!('recommendedStocks' in data.portfolio) || (data.portfolio.recommendedStocks is list && data.portfolio.recommendedStocks.size() <= 1000))
+        ));
+    }
+
+    function isValidUnlimitedTransition(prevData, nextData) {
+      let settingsValid = !('settings' in nextData)
+        || (nextData.settings is map
+          && (!('isUnlimitedArchive' in nextData.settings) || nextData.settings.isUnlimitedArchive is bool));
+
+      let nextIsUnlimited = ('settings' in nextData)
+        && (nextData.settings is map)
+        && ('isUnlimitedArchive' in nextData.settings)
+        && (nextData.settings.isUnlimitedArchive == true);
+
+      let prevIsUnlimited = (prevData != null)
+        && ('settings' in prevData)
+        && (prevData.settings is map)
+        && ('isUnlimitedArchive' in prevData.settings)
+        && (prevData.settings.isUnlimitedArchive == true);
+
+      let hasValidUnlockProof = ('unlimitedUnlockProof' in nextData)
+        && (nextData.unlimitedUnlockProof is string)
+        && (nextData.unlimitedUnlockProof.size() <= 256)
+        && (hashing.sha256(nextData.unlimitedUnlockProof.toUtf8()).toHexString().lower()
+          == '58e5de33bcc85a7c97c02c5a79f726db5109ea5011ce8965e02723193c62263d');
+
+      return settingsValid && (!nextIsUnlimited || prevIsUnlimited || hasValidUnlockProof);
+    }
+
     // ログインしている本人（request.auth.uid == userId）のみが、
     // 自分の家計簿データを読み書きできるように制限します。
     match /users/{userId} {
-      allow read: if request.auth != null && request.auth.uid == userId;
-      allow create, update: if request.auth != null
-        && request.auth.uid == userId
-        && (!('savings_balance' in request.resource.data) || request.resource.data.savings_balance is number)
-        && (!('invest_cash_balance' in request.resource.data) || request.resource.data.invest_cash_balance is number)
-        && (!('invest_stock_balance' in request.resource.data) || request.resource.data.invest_stock_balance is number)
-        && (!('history' in request.resource.data) || request.resource.data.history is list);
-      allow delete: if request.auth != null && request.auth.uid == userId;
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && request.resource.data.keys().size() <= 20
+        && hasValidMoneyFields(request.resource.data)
+        && hasValidCollections(request.resource.data)
+        && isValidUnlimitedTransition(null, request.resource.data);
+      allow update: if isOwner(userId)
+        && request.resource.data.keys().size() <= 20
+        && hasValidMoneyFields(request.resource.data)
+        && hasValidCollections(request.resource.data)
+        && isValidUnlimitedTransition(resource.data, request.resource.data);
+      allow delete: if isOwner(userId);
     }
 
     // それ以外のすべてのデータへのアクセスを拒否します

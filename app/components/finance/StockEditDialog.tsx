@@ -57,13 +57,15 @@ export const StockEditDialog = ({
         try {
             await onSave(stock.id, stock.sheetTarget, {
                 ...numbers,
-                name: form.name.trim() || stock.name,
-                sector: form.sector.trim(),
+                name: (form.name.trim() || stock.name).slice(0, 100),
+                sector: form.sector.trim().slice(0, 50),
                 purchaseDate: isHeld ? date : undefined,
-                memo: form.memo.trim(),
+                memo: form.memo.trim().slice(0, 500),
                 strategyFloors: form.floors,
             });
             onClose();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : '保存に失敗しました。通信環境を確認してください。');
         } finally {
             setIsSaving(false);
         }
@@ -75,9 +77,10 @@ export const StockEditDialog = ({
                 <Field label="銘柄名">
                     <input
                         type="text"
+                        maxLength={100}
                         className={INPUT}
                         value={form.name}
-                        onChange={(e) => update({ name: e.target.value })}
+                        onChange={(e) => update({ name: e.target.value.slice(0, 100) })}
                     />
                 </Field>
                 <StockFields form={form} onChange={update} isUS={stock.isUS} quote={stock.isPriceError ? null : stock} />

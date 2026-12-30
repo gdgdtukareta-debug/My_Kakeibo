@@ -9,6 +9,7 @@ type EditTransactionModalProps = {
     handleUpdateTransaction: () => void;
     setIsEditModalOpen: (val: boolean) => void;
     onDelete: () => void;
+    isSubmitting?: boolean;
 };
 
 const FIELD = 'mt-1 h-12 w-full rounded-xl bg-field px-3 text-base text-foreground';
@@ -21,6 +22,7 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
     handleUpdateTransaction,
     setIsEditModalOpen,
     onDelete,
+    isSubmitting = false,
 }) => {
     const options = currentCategories.includes(editForm.category)
         ? currentCategories
@@ -38,7 +40,7 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
                     <h3 id="edit-record-title" className="text-base font-bold">
                         記録を直す
                     </h3>
-                    <button type="button" onClick={onDelete} className="-mr-2 h-11 px-2 text-sm font-bold text-alert">
+                    <button type="button" disabled={isSubmitting} onClick={onDelete} className="-mr-2 h-11 px-2 text-sm font-bold text-alert disabled:opacity-50">
                         削除する
                     </button>
                 </div>
@@ -50,6 +52,7 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
                             inputMode="numeric"
                             min={1}
                             max={1000000000}
+                            step={1}
                             className={`${FIELD} font-bold`}
                             value={editForm.amount || ''}
                             onChange={(e) => setEditForm({ ...editForm, amount: Number(e.target.value) })}
@@ -91,17 +94,19 @@ export const EditTransactionModal: React.FC<EditTransactionModalProps> = ({
                     <div className="flex gap-2.5 pt-2">
                         <button
                             type="button"
+                            disabled={isSubmitting}
                             onClick={() => setIsEditModalOpen(false)}
-                            className="h-12 flex-1 rounded-full border border-foreground text-[15px] font-bold"
+                            className="h-12 flex-1 rounded-full border border-foreground text-[15px] font-bold disabled:opacity-50"
                         >
                             やめる
                         </button>
                         <button
                             type="button"
+                            disabled={isSubmitting}
                             onClick={handleUpdateTransaction}
-                            className="h-12 flex-1 rounded-full bg-action text-[15px] font-bold text-action-on"
+                            className="h-12 flex-1 rounded-full bg-action text-[15px] font-bold text-action-on disabled:opacity-50"
                         >
-                            保存する
+                            {isSubmitting ? '保存しています' : '保存する'}
                         </button>
                     </div>
                 </div>

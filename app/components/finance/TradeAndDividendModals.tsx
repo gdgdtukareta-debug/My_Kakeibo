@@ -1,6 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { DividendSettings, EnrichedStock, StrategyFloor } from '@/app/types';
 import {
+    MAX_MONEY_JPY,
+    MAX_STOCK_PRICE,
+    MAX_STOCK_SHARES,
+    canonicalSymbolKey,
     formatJpy,
     formatNativePrice,
     formatStrategyFloorsShort,
@@ -298,6 +302,21 @@ export const TradeModal: React.FC<TradeModalProps> = ({
         if (!buySharesNum || buySharesNum <= 0 || !buyPriceNum) {
             return alert('購入株数と購入単価を0より大きい数字で入力してください。');
         }
+        if (buySharesNum > MAX_STOCK_SHARES) {
+            return alert(`購入株数は${MAX_STOCK_SHARES.toLocaleString()}株以下で入力してください。`);
+        }
+        if (buyPriceNum > MAX_STOCK_PRICE) {
+            return alert('購入単価は10億以下で入力してください。');
+        }
+        if (buyCostJpy === null || !Number.isFinite(buyCostJpy) || buyCostJpy > MAX_MONEY_JPY) {
+            return alert('取引合計金額が上限（10億円）を超えています。入力内容を確認してください。');
+        }
+        if (buyDeductWallet && buyCostJpy > availableForStock) {
+            const ok = window.confirm(
+                `購入金額（${formatJpy(buyCostJpy)}）が株に使える待機資金（${formatJpy(availableForStock)}）を超えています（待機残高がマイナスになります）。このまま記録しますか？`
+            );
+            if (!ok) return;
+        }
         const parsedDate = buyDate.trim() ? normalizePurchaseDate(buyDate) : '';
         if (buyDate.trim() && !parsedDate) {
             return alert('購入日は正しい日付で入力してください。');
@@ -316,6 +335,8 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                 deductFromWallet: buyDeductWallet,
             });
             onClose();
+        } catch (err) {
+            alert(err instanceof Error ? err.message : '購入記録の保存に失敗しました。');
         } finally {
             setSubmitting(false);
         }
@@ -326,6 +347,15 @@ export const TradeModal: React.FC<TradeModalProps> = ({
         if (!selectedSellStock) return alert('売却する銘柄を選択してください。');
         if (!sellSharesNum || sellSharesNum <= 0 || !sellPriceNum) {
             return alert('売却株数と売却単価を0より大きい数字で入力してください。');
+        }
+        if (sellSharesNum > MAX_STOCK_SHARES) {
+            return alert(`売却株数は${MAX_STOCK_SHARES.toLocaleString()}株以下で入力してください。`);
+        }
+        if (sellPriceNum > MAX_STOCK_PRICE) {
+            return alert('売却単価は10億以下で入力してください。');
+        }
+        if (sellProceedsJpy === null || !Number.isFinite(sellProceedsJpy) || sellProceedsJpy > MAX_MONEY_JPY) {
+            return alert('取引合計金額が上限（10億円）を超えています。入力内容を確認してください。');
         }
         if (sellSharesNum > selectedSellStock.shares) {
             return alert(`売却株数が保有株数（${selectedSellStock.shares}株）を超えています。`);
@@ -339,6 +369,8 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                 returnToWallet: sellReturnWallet,
             });
             onClose();
+        } catch (err) {
+            alert(err instanceof Error ? err.message : '売却記録の保存に失敗しました。');
         } finally {
             setSubmitting(false);
         }
@@ -349,37 +381,63 @@ export const TradeModal: React.FC<TradeModalProps> = ({
         if (!newNorm.isValid || !newNorm.cleanSymbol) {
             return alert('国内証券コード（例: 2337 / 130A）または米国株ティッカー（例: AAPL / VYM / BRK.B）を入力してください。');
         }
+        const alreadyHeld = heldStocks.some(
+            (s) => canonicalSymbolKey(s.symbol) === canonicalSymbolKey(newNorm.cleanSymbol)
+        );
+        if (alreadyHeld) {
+            return alert('この銘柄はすでに保有銘柄に登録されています。買い増しする場合は「買った」タブから記録してください。');
+        }
         if (!newName.trim() || !newSharesNum || newSharesNum <= 0 || !newPriceNum) {
             return alert('銘柄名・購入株数・取得単価を正しく入力してください。');
         }
+        if (newSharesNum > MAX_STOCK_SHARES) {
+            return alert(`購入株数は${MAX_STOCK_SHARES.toLocaleString()}株以下で入力してください。`);
+        }
+        if (newPriceNum > MAX_STOCK_PRICE) {
+            return alert('取得単価は10億以下で入力してください。');
+        }
+        if (newCostJpy === null || !Number.isFinite(newCostJpy) || newCostJpy > MAX_MONEY_JPY) {
+            return alert('取引合計金額が上限（10億円）を超えています。入力内容を確認してください。');
+        }
         const divParsed = parseOptionalNumber(newDividend);
-        if (newDividend.trim() !== '' && (divParsed === null || divParsed < 0)) {
-            return alert('「1株の年間配当」は0以上の数字で入力してください。');
+        if (newDividend.trim() !== '' && (divParsed === null || divParsed < 0 || divParsed > MAX_STOCK_PRICE)) {
+            return alert('「1株の年間配当」は0〜10億の数字で入力してください。');
         }
         const exitParsed = parseOptionalPrice(newExit);
         if (newExit.trim() !== '' && exitParsed === null) {
             return alert('「撤退の目安」は0より大きい数字で入力してください。');
         }
-        const parsedDate = normalizePurchaseDate(newPurchaseDate) || getTodayJstStr();
+        if (newDeductWallet && newCostJpy > availableForStock) {
+            const ok = window.confirm(
+                `購入金額（${formatJpy(newCostJpy)}）が株に使える待機資金（${formatJpy(availableForStock)}）を超えています（待機残高がマイナスになります）。このまま記録しますか？`
+            );
+            if (!ok) return;
+        }
+        const parsedDate = newPurchaseDate.trim() ? normalizePurchaseDate(newPurchaseDate) : '';
+        if (newPurchaseDate.trim() && !parsedDate) {
+            return alert('保有を始めた日は正しい日付で入力してください。');
+        }
         setSubmitting(true);
         try {
             await onSubmitNew({
-                symbol: newNorm.cleanSymbol,
-                name: newName.trim(),
+                symbol: newNorm.cleanSymbol.slice(0, 20),
+                name: newName.trim().slice(0, 100),
                 shares: newSharesNum,
                 avgPrice: newPriceNum,
                 dividend: divParsed ?? 0,
-                account: newAccount.trim() || 'NISA成長投資枠',
-                sector: newSector.trim(),
-                purchaseDate: parsedDate,
+                account: (newAccount.trim() || 'NISA成長投資枠').slice(0, 50),
+                sector: newSector.trim().slice(0, 50),
+                purchaseDate: parsedDate || getTodayJstStr(),
                 exitPrice: exitParsed,
-                memo: newMemo.trim(),
+                memo: newMemo.trim().slice(0, 500),
                 isTarget: newIsTarget,
                 strategyFloors: newFloors,
                 isUS: newIsUS,
                 deductFromWallet: newDeductWallet,
             });
             onClose();
+        } catch (err) {
+            alert(err instanceof Error ? err.message : '銘柄の登録に失敗しました。');
         } finally {
             setSubmitting(false);
         }
@@ -543,13 +601,15 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                             <input
                                 type="text"
                                 required
+                                maxLength={20}
                                 autoCapitalize="characters"
                                 className={`${INPUT} uppercase placeholder:normal-case`}
                                 placeholder={newIsUS ? '例：VYM' : '例：2337'}
                                 value={newSymbol}
                                 onChange={(e) => {
-                                    setNewSymbol(e.target.value);
-                                    const n = normalizeSymbolInput(e.target.value, newMarket);
+                                    const next = e.target.value.slice(0, 20);
+                                    setNewSymbol(next);
+                                    const n = normalizeSymbolInput(next, newMarket);
                                     if (n.isValid && n.market !== 'UNKNOWN') setNewMarket(n.market);
                                 }}
                             />
@@ -558,9 +618,10 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                             <input
                                 type="text"
                                 required
+                                maxLength={100}
                                 className={INPUT}
                                 value={newName}
-                                onChange={(e) => setNewName(e.target.value)}
+                                onChange={(e) => setNewName(e.target.value.slice(0, 100))}
                             />
                         </Field>
                         <SharesInput label="株数" value={newShares} onChange={setNewShares} />
@@ -576,9 +637,10 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                         <Field label="口座" className="col-span-2">
                             <input
                                 type="text"
+                                maxLength={50}
                                 className={INPUT}
                                 value={newAccount}
-                                onChange={(e) => setNewAccount(e.target.value)}
+                                onChange={(e) => setNewAccount(e.target.value.slice(0, 50))}
                             />
                         </Field>
                     </div>
@@ -618,9 +680,10 @@ export const TradeModal: React.FC<TradeModalProps> = ({
                             <Field label="メモ">
                                 <input
                                     type="text"
+                                    maxLength={500}
                                     className={INPUT}
                                     value={newMemo}
-                                    onChange={(e) => setNewMemo(e.target.value)}
+                                    onChange={(e) => setNewMemo(e.target.value.slice(0, 500))}
                                 />
                             </Field>
                         </div>
@@ -707,15 +770,23 @@ export const DividendModal: React.FC<DividendModalProps> = ({
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
-        if (amountJpy <= 0) {
+        if (!Number.isFinite(amountJpy) || amountJpy <= 0) {
             return alert('有効な配当金額を入力してください。');
         }
-        const normDate = normalizePurchaseDate(date) || getTodayJstStr();
-        const autoMemo = pickedStock
-            ? `${pickedStock.name} (${pickedStock.symbol}) 配当金${
-                  currency === 'USD' ? ` ($${parsedNum})` : ''
-              }${memo.trim() ? ` - ${memo.trim()}` : ''}`
-            : memo.trim() || '株式配当金';
+        if (amountJpy > MAX_MONEY_JPY) {
+            return alert('配当金額は10億円以下で入力してください。');
+        }
+        const normDate = normalizePurchaseDate(date);
+        if (!normDate) {
+            return alert('受け取った日は正しい日付で入力してください。');
+        }
+        const autoMemo = (
+            pickedStock
+                ? `${pickedStock.name} (${pickedStock.symbol}) 配当金${
+                      currency === 'USD' ? ` ($${parsedNum})` : ''
+                  }${memo.trim() ? ` - ${memo.trim()}` : ''}`
+                : memo.trim() || '株式配当金'
+        ).slice(0, 200);
 
         setSubmitting(true);
         try {
@@ -732,6 +803,8 @@ export const DividendModal: React.FC<DividendModalProps> = ({
                 },
             });
             onClose();
+        } catch (err) {
+            alert(err instanceof Error ? err.message : '配当金の記録に失敗しました。');
         } finally {
             setSubmitting(false);
         }
@@ -780,10 +853,11 @@ export const DividendModal: React.FC<DividendModalProps> = ({
                 <Field label="メモ">
                     <input
                         type="text"
+                        maxLength={200}
                         className={INPUT}
                         placeholder="例：6月の権利分"
                         value={memo}
-                        onChange={(e) => setMemo(e.target.value)}
+                        onChange={(e) => setMemo(e.target.value.slice(0, 200))}
                     />
                 </Field>
                 <Segmented

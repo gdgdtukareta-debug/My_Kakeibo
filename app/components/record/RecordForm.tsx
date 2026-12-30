@@ -15,6 +15,7 @@ type RecordFormProps = {
     onChangeMemo: (memo: string) => void;
     actionLabel: string;
     onSubmit: () => void;
+    isSubmitting?: boolean;
     /** Tactics Mode のときだけ、選んだ領域の説明を開けるようにする */
     onOpenGuide?: () => void;
     /** 投資の財布のときだけ渡す。株は銘柄と株数が要るため、専用の入力画面を開く */
@@ -36,6 +37,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
     onChangeMemo,
     actionLabel,
     onSubmit,
+    isSubmitting = false,
     onOpenGuide,
     onTradeStock,
 }) => {
@@ -52,10 +54,10 @@ export const RecordForm: React.FC<RecordFormProps> = ({
                             <p className="text-[13px] text-sub">銘柄と株数で記録</p>
                         </div>
                         <div className="flex gap-2">
-                            <button type="button" onClick={() => onTradeStock('buy')} className={TRADE_BUTTON}>
+                            <button type="button" disabled={isSubmitting} onClick={() => onTradeStock('buy')} className={TRADE_BUTTON}>
                                 買った
                             </button>
-                            <button type="button" onClick={() => onTradeStock('sell')} className={TRADE_BUTTON}>
+                            <button type="button" disabled={isSubmitting} onClick={() => onTradeStock('sell')} className={TRADE_BUTTON}>
                                 売った
                             </button>
                         </div>
@@ -74,6 +76,7 @@ export const RecordForm: React.FC<RecordFormProps> = ({
                     inputMode="numeric"
                     min={1}
                     max={1000000000}
+                    step={1}
                     placeholder="0"
                     value={amount}
                     onChange={(e) => onChangeAmount(e.target.value)}
@@ -141,10 +144,11 @@ export const RecordForm: React.FC<RecordFormProps> = ({
 
             <button
                 type="button"
+                disabled={isSubmitting}
                 onClick={onSubmit}
-                className={`mt-4 h-[54px] w-full rounded-full text-base font-bold transition-[background-color,transform] active:scale-[0.98] motion-reduce:transition-none ${style.button}`}
+                className={`mt-4 h-[54px] w-full rounded-full text-base font-bold transition-[background-color,transform] active:scale-[0.98] disabled:opacity-60 motion-reduce:transition-none ${style.button}`}
             >
-                {actionLabel}
+                {isSubmitting ? '記録しています' : actionLabel}
             </button>
         </section>
     );

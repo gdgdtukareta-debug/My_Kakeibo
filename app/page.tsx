@@ -1,7 +1,7 @@
 "use client";
-import React, { useState, useEffect, useMemo, useSyncExternalStore } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { db, auth } from '../lib/firebase';
-import { doc, getDoc, updateDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, updateDoc, setDoc, deleteField, runTransaction } from 'firebase/firestore';
 import { signInWithPopup, GoogleAuthProvider, signOut, onAuthStateChanged, User } from 'firebase/auth';
 import { SettingsModal, ResetValuesState } from './components/SettingsModal';
 import { BUTTON_SUB, Dialog, useToast } from './components/ui';
@@ -31,6 +31,7 @@ import {
     walletLevel,
 } from '@/lib/wallets';
 import { getSystemDark, readStoredTheme, storeTheme, subscribeSystemDark } from '@/lib/theme';
+import { getAuthJsonHeaders } from '@/lib/clientAuth';
 import {
     AppMode,
     Archives,
@@ -52,10 +53,15 @@ import {
 } from './types';
 import {
     DEFAULT_USDJPY_FALLBACK,
+    MAX_MONEY_JPY,
+    MAX_STOCK_PRICE,
+    MAX_STOCK_SHARES,
     buildEnrichedStock,
     calcFinanceNavBadgeCount,
     calculateNisaReservedAmount,
     canonicalSymbolKey,
+    escapeCsvCell,
+    formatCsvDate,
     generateStockId,
     mergeStrategyFloors,
     normalizePurchaseDate,
@@ -82,7 +88,9 @@ if (typeof window !== 'undefined') {
         })
         .then((data) => {
             if (data && typeof data === 'object' && !Array.isArray(data)) {
-                fetchedHolidays = Object.keys(data).filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k));
+                fetchedHolidays = Object.keys(data)
+                    .filter((k) => /^\d{4}-\d{2}-\d{2}$/.test(k))
+                    .slice(0, 2000);
             }
         })
         .catch(() => console.error('祝日データの取得に失敗しました。フォールバックを使用します。'));
@@ -101,8 +109,10 @@ const getActualPayday = (year: number, month: number, paydaySetting: number) => 
     // month は前後の年にはみ出して渡される（1月の前月は -1、12月の翌月は 12）
     const lastDay = new Date(year, month + 1, 0).getDate();
     const date = new Date(year, month, Math.min(safePayday, lastDay));
-    while (isHolidayOrWeekend(date)) {
+    let guard = 0;
+    while (isHolidayOrWeekend(date) && guard < 15) {
         date.setDate(date.getDate() - 1);
+        guard += 1;
     }
     return date;
 };
@@ -274,7 +284,6 @@ export default function Home() {
     const [investCash, setInvestCash] = useState(0);
     const [nisaTrustCost, setNisaTrustCost] = useState(0);
     const [nisaTrustValue, setNisaTrustValue] = useState<number | null>(null);
-    const [investStock, setInvestStock] = useState(0);
     // 生活費の残高のもとになった予算（日額設定なら今日までの分、月額設定なら1か月分）
     const [livingAllowance, setLivingAllowance] = useState(0);
 
@@ -312,6 +321,89 @@ export default function Home() {
     const [isTacticsMode, setIsTacticsMode] = useState(false);
     const [isUnlimitedArchive, setIsUnlimitedArchive] = useState(false);
     const [secretCode, setSecretCode] = useState('');
+    const [isMutating, setIsMutating] = useState(false);
+    const mutatingRef = useRef(false);
+    const prevUidRef = useRef<string | null>(null);
+
+    const withMutationLock = async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
+        if (mutatingRef.current) return undefined;
+        mutatingRef.current = true;
+        setIsMutating(true);
+        try {
+            return await fn();
+        } finally {
+            mutatingRef.current = false;
+            setIsMutating(false);
+        }
+    };
+
+    const resetAllUserState = () => {
+        setActiveView('kakeibo');
+        setAppMode('simple');
+        setTotalMonthlyIncome(0);
+        setLivingBudgetMode('daily');
+        setDailyBudget(1000);
+        setMonthlyLivingBudget(30000);
+        setPayday(25);
+        setMonthlySavingTarget(0);
+        setMonthlyDefenseTarget(0);
+        setMonthlyInvestmentTarget(0);
+        setLastProcessedPaydayState('');
+        setSurplusAction('invest');
+        setTargetItem(null);
+        setTempIncomeInvestRatio(50);
+        setDividendSettings(DEFAULT_DIVIDEND_SETTINGS);
+        setBalance(0);
+        setSavings(0);
+        setDefenseFund(0);
+        setInvestCash(0);
+        setNisaTrustCost(0);
+        setNisaTrustValue(null);
+        setLivingAllowance(0);
+        setNisaSettings({ enabled: false, amount: 0, day: 1, lastProcessedMonth: '' });
+        setSubscriptions([]);
+        setMonthlyBalances([]);
+        setPortfolio(DEFAULT_PORTFOLIO);
+        setMarketQuotes({});
+        setUsdJpy(DEFAULT_USDJPY_FALLBACK);
+        setIsFxFallback(false);
+        setQuotesUpdatedAt('');
+        setQuotesLoading(false);
+        setExpense('');
+        setMemo('');
+        setCategory('食費');
+        setPickedWallet('life');
+        setLastCategories({});
+        setInputDate(toDateInputValue(new Date()));
+        setIsSettingMode(false);
+        setSpending([]);
+        setHistory([]);
+        setArchives({});
+        setIsCsvMode(false);
+        setIsTacticsMode(false);
+        setIsUnlimitedArchive(false);
+        setSecretCode('');
+        setIsEditModalOpen(false);
+        setEditIndex(null);
+        setEditForm({ amount: 0, category: '', memo: '', date: '' });
+        setIsHelpModalOpen(false);
+        setTacticsGuideType(null);
+        setIsRecoverModalOpen(false);
+        setRecoverAmount('');
+        setIsWithdrawModalOpen(false);
+        setWithdrawAmount('');
+        setIsTrustModalOpen(false);
+        setTrustValueInput('');
+        setTradeModal({ open: false, mode: 'existing', selectedKey: '' });
+        setTempResetValues({
+            living: 0,
+            special: 0,
+            defenseFund: 0,
+            investCash: 0,
+            nisaTrustCost: 0,
+            nisaTrustValueInput: '',
+        });
+    };
 
     const [isEditModalOpen, setIsEditModalOpen] = useState(false);
     const [editIndex, setEditIndex] = useState<number | null>(null);
@@ -375,6 +467,14 @@ export default function Home() {
 
     useEffect(() => {
         const unsubscribe = onAuthStateChanged(auth, (currentUser) => {
+            const nextUid = currentUser?.uid ?? null;
+            if (prevUidRef.current !== null && prevUidRef.current !== nextUid) {
+                resetAllUserState();
+            }
+            if (!nextUid) {
+                resetAllUserState();
+            }
+            prevUidRef.current = nextUid;
             setUser(currentUser);
             setAuthLoading(false);
         });
@@ -415,17 +515,8 @@ export default function Home() {
     const handleLogout = async () => {
         try {
             await signOut(auth);
-            setHistory([]);
-            setBalance(0);
-            setSavings(0);
-            setDefenseFund(0);
-            setInvestCash(0);
-            setNisaTrustCost(0);
-            setNisaTrustValue(null);
-            setInvestStock(0);
-            setMonthlyBalances([]);
-            setPortfolio(DEFAULT_PORTFOLIO);
-            setMarketQuotes({});
+            prevUidRef.current = null;
+            resetAllUserState();
         } catch (error) {
             console.error(error);
         }
@@ -469,9 +560,11 @@ export default function Home() {
 
         setQuotesLoading(true);
         try {
+            if (!auth.currentUser) return;
+            const headers = await getAuthJsonHeaders();
             const res = await fetch('/api/stocks', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers,
                 body: JSON.stringify({
                     action: 'batch',
                     tickers,
@@ -502,13 +595,12 @@ export default function Home() {
             });
 
             if (user) {
-                const nextPortfolio: PortfolioData = {
-                    ...targetPortfolio,
+                setPortfolio((prev) => ({
+                    ...prev,
                     lastKnownUsdJpy: nextRate,
                     cachedStockValuationJpy: valuationSum,
                     cachedStockCostJpy: costSum,
-                };
-                setPortfolio(nextPortfolio);
+                }));
                 const docRef = doc(db, 'users', user.uid);
                 await updateDoc(docRef, {
                     'portfolio.lastKnownUsdJpy': nextRate,
@@ -582,7 +674,7 @@ export default function Home() {
                 currentNisa = s.nisaSettings || currentNisa;
                 isTacticsModeNow = currentAppMode === 'simple' ? false : s.isTacticsMode || false;
                 setIsTacticsMode(isTacticsModeNow);
-                currentUnlimitedArchive = s.isUnlimitedArchive || false;
+                currentUnlimitedArchive = s.isUnlimitedArchive === true;
 
                 const rawSurplus = s.surplusAction || 'invest';
                 currentSurplusAction = rawSurplus === 'save' ? 'invest' : rawSurplus;
@@ -656,6 +748,7 @@ export default function Home() {
                     }
                 }
             } else {
+                resetAllUserState();
                 await setDoc(docRef, {
                     savings_balance: 0,
                     defense_fund_balance: 0,
@@ -785,20 +878,25 @@ export default function Home() {
 
             // 2. サブスク (月次処理)
             const todayDate = now.getDate();
+            const daysInCurrentMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
             let updatedSubs = currentSubs;
             if (currentAppMode === 'technical') {
                 updatedSubs = currentSubs.map((sub) => {
                     const isDue = sub.lastPaidMonth !== currentMonthKey;
-                    const isTime = sub.payDay === '' || todayDate >= (sub.payDay as number);
-                    if (isDue && isTime) {
+                    const effSubDay =
+                        sub.payDay === ''
+                            ? 1
+                            : Math.min(Math.max(1, Math.min(31, Math.floor(Number(sub.payDay) || 1))), daysInCurrentMonth);
+                    const isTime = sub.payDay === '' || todayDate >= effSubDay;
+                    const subAmt = Math.floor(Number(sub.amount) || 0);
+                    if (isDue && isTime && Number.isFinite(subAmt) && subAmt > 0 && subAmt <= MAX_MONEY_JPY) {
                         dataModified = true;
-                        const expenseVal = sub.amount;
-                        if (sub.category === '特別支出' || sub.category === 'コントロール') currentSavings -= expenseVal;
-                        else if (sub.category === '貯金') currentInvestCash -= expenseVal;
+                        if (sub.category === '特別支出' || sub.category === 'コントロール') currentSavings -= subAmt;
+                        else if (sub.category === '貯金') currentInvestCash -= subAmt;
                         rawHistory.push({
-                            amount: expenseVal,
+                            amount: subAmt,
                             category: sub.category,
-                            memo: `[Sub] ${sub.name}`,
+                            memo: `[Sub] ${String(sub.name || '').slice(0, 50)}`,
                             date: now.toISOString(),
                             type: 'expense',
                         });
@@ -809,21 +907,29 @@ export default function Home() {
             }
 
             // 3. NISA (月次処理)
+            const nisaAmt = Math.floor(Number(currentNisa.amount) || 0);
+            const effNisaDay = Math.min(
+                Math.max(1, Math.min(31, Math.floor(Number(currentNisa.day) || 1))),
+                daysInCurrentMonth
+            );
             if (
                 currentAppMode === 'technical' &&
                 currentNisa.enabled &&
+                Number.isFinite(nisaAmt) &&
+                nisaAmt > 0 &&
+                nisaAmt <= MAX_MONEY_JPY &&
                 currentNisa.lastProcessedMonth !== currentMonthKey &&
-                todayDate >= currentNisa.day
+                todayDate >= effNisaDay
             ) {
                 dataModified = true;
-                currentInvestCash -= currentNisa.amount;
-                currentNisaTrustCost += currentNisa.amount;
+                currentInvestCash -= nisaAmt;
+                currentNisaTrustCost += nisaAmt;
                 if (currentNisaTrustValue !== null) {
-                    currentNisaTrustValue += currentNisa.amount;
+                    currentNisaTrustValue += nisaAmt;
                 }
-                currentInvestStock += currentNisa.amount;
+                currentInvestStock += nisaAmt;
                 rawHistory.push({
-                    amount: currentNisa.amount,
+                    amount: nisaAmt,
                     category: '投資',
                     memo: '[Auto] NISA積立',
                     date: now.toISOString(),
@@ -856,7 +962,6 @@ export default function Home() {
             setInvestCash(currentInvestCash);
             setNisaTrustCost(currentNisaTrustCost);
             setNisaTrustValue(currentNisaTrustValue);
-            setInvestStock(currentInvestStock);
             setSubscriptions(updatedSubs);
             setArchives(currentArchives);
             setTargetItem(currentTargetItem);
@@ -1020,197 +1125,273 @@ export default function Home() {
         });
     };
 
+    const ensurePayloadWithinLimit = (payload: Record<string, unknown>) => {
+        const sizeBytes = new Blob([JSON.stringify(payload)]).size;
+        if (sizeBytes > 980 * 1024) {
+            throw new Error(
+                '保存データ量が上限（1MB）に近づき保存できません。CSV出力のうえ古い履歴を整理してください。'
+            );
+        }
+    };
+
+    const handleUnlockUnlimited = async (unlockProof: string) => {
+        if (!user) throw new Error('ログインが必要です');
+        const docRef = doc(db, 'users', user.uid);
+        await updateDoc(docRef, {
+            'settings.isUnlimitedArchive': true,
+            unlimitedUnlockProof: unlockProof,
+        });
+        // 検証済みの一時証明は保存後すぐに消去する
+        await updateDoc(docRef, {
+            unlimitedUnlockProof: deleteField(),
+        }).catch(() => {});
+        setIsUnlimitedArchive(true);
+    };
+
     // --- 通常の支出・収入入力 ---
     const handlePayment = async () => {
         if (!user) return;
         const rawAmount = Number(expense);
-        if (!Number.isFinite(rawAmount) || rawAmount <= 0 || rawAmount > 1000000000) {
-            alert('有効な金額（1〜10億）を入力してください');
+        const amount = Math.floor(rawAmount);
+        if (!Number.isFinite(rawAmount) || amount < 1 || amount > MAX_MONEY_JPY) {
+            alert('有効な金額（1〜10億の整数）を入力してください');
             return;
         }
-        const amount = Math.floor(rawAmount);
         const recordDate = new Date(inputDate);
-        if (!inputDate || isNaN(recordDate.getTime())) {
-            alert('有効な日付を選択してください');
+        if (
+            !inputDate ||
+            isNaN(recordDate.getTime()) ||
+            recordDate.getFullYear() < 2000 ||
+            recordDate.getFullYear() > 2100
+        ) {
+            alert('有効な日付（2000〜2100年）を選択してください');
             return;
         }
         const cleanMemo = memo.trim().slice(0, 200);
-        try {
-            const docRef = doc(db, 'users', user.uid);
-            let newSavings = savings;
-            let newDefenseFund = defenseFund;
-            let newInvestCash = investCash;
-            let newNisaTrustCost = nisaTrustCost;
-            let newNisaTrustValue = nisaTrustValue;
-            let newInvestStock = investStock;
-            let type: 'expense' | 'income' | 'transfer' = 'expense';
+        await withMutationLock(async () => {
+            try {
+                const docRef = doc(db, 'users', user.uid);
+                let nextTargetForUi: TargetItem | null = null;
+                let shouldUpdateTargetUi = false;
 
-            let newTargetItem = targetItem ? { ...targetItem } : null;
-            let isSplit = false;
-            let investAmt = amount;
-            let poolAmt = 0;
-            let defenseAmt = 0;
-            let memoSuffix = '';
+                await runTransaction(db, async (tx) => {
+                    const snap = await tx.get(docRef);
+                    if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+                    const data = snap.data();
+                    const s = data.settings || {};
 
-            if (category === '特別支出' || category === 'コントロール') {
-                newSavings -= amount;
-            } else if (category === 'プール金利用') {
-                if (newTargetItem) {
-                    newTargetItem.currentAmount = Math.max(0, newTargetItem.currentAmount - amount);
-                }
-            } else if (category === '貯金') {
-                newInvestCash -= amount;
-            } else if (category === '生活防衛へ') {
-                newDefenseFund += amount;
-                type = 'transfer';
-            } else if (category === '生活防衛利用') {
-                newDefenseFund = Math.max(0, newDefenseFund - amount);
-                type = 'expense';
-            } else if (category === '投資') {
-                newInvestCash -= amount;
-                newNisaTrustCost += amount;
-                if (newNisaTrustValue !== null) newNisaTrustValue += amount;
-                newInvestStock += amount;
-                type = 'transfer';
-            } else if (category === '配当金') {
-                if (dividendSettings.mode === 'split') {
-                    investAmt = Math.floor(amount * (dividendSettings.investRatio / 100));
-                    const rest = amount - investAmt;
-                    isSplit = true;
-                    newInvestCash += investAmt;
-                    if (dividendSettings.otherTarget === 'defense') {
-                        defenseAmt = rest;
-                        newDefenseFund += rest;
-                        memoSuffix = '(投資/生活防衛按分)';
-                    } else {
-                        poolAmt = rest;
-                        if (!newTargetItem) {
-                            newTargetItem = { name: 'プール金', targetAmount: 100000, currentAmount: rest };
-                        } else {
-                            newTargetItem.currentAmount += rest;
+                    let newSavings = Number(data.savings_balance) || 0;
+                    let newDefenseFund = Number(data.defense_fund_balance) || 0;
+                    let newInvestCash = Number(data.invest_cash_balance ?? data.investment_balance) || 0;
+                    let newInvestStock = Number(data.invest_stock_balance) || 0;
+                    let newNisaTrustCost =
+                        data.nisa_trust_cost !== undefined ? Number(data.nisa_trust_cost) || 0 : newInvestStock;
+                    let newNisaTrustValue: number | null =
+                        data.nisa_trust_value !== undefined && data.nisa_trust_value !== null
+                            ? Number(data.nisa_trust_value)
+                            : null;
+                    const latestHistory: Transaction[] = Array.isArray(data.history) ? data.history : [];
+                    const latestAppMode: AppMode = s.appMode || 'simple';
+                    const latestSurplus = (s.surplusAction || 'invest') === 'save' ? 'invest' : s.surplusAction || 'invest';
+                    const latestTempRatio =
+                        s.tempIncomeInvestRatio !== undefined ? Number(s.tempIncomeInvestRatio) : tempIncomeInvestRatio;
+                    const latestDividendSettings: DividendSettings = s.dividendSettings
+                        ? {
+                              mode: s.dividendSettings.mode === 'split' ? 'split' : 'invest100',
+                              investRatio: Number(s.dividendSettings.investRatio ?? 50),
+                              otherTarget: s.dividendSettings.otherTarget === 'defense' ? 'defense' : 'target',
+                          }
+                        : dividendSettings;
+
+                    let newTargetItem: TargetItem | null = s.targetItem ? { ...s.targetItem } : null;
+                    let type: 'expense' | 'income' | 'transfer' = 'expense';
+                    let isSplit = false;
+                    let investAmt = amount;
+                    let poolAmt = 0;
+                    let defenseAmt = 0;
+                    let memoSuffix = '';
+
+                    if (category === '特別支出' || category === 'コントロール') {
+                        newSavings -= amount;
+                    } else if (category === 'プール金利用') {
+                        if (!newTargetItem || amount > newTargetItem.currentAmount) {
+                            throw new Error('取り置きの残高を超えています');
                         }
-                        memoSuffix = '(投資/プール按分)';
+                        newTargetItem.currentAmount -= amount;
+                    } else if (category === '貯金') {
+                        newInvestCash -= amount;
+                    } else if (category === '生活防衛へ') {
+                        newDefenseFund += amount;
+                        type = 'transfer';
+                    } else if (category === '生活防衛利用') {
+                        if (amount > newDefenseFund) {
+                            throw new Error('備えの残高を超えています');
+                        }
+                        newDefenseFund -= amount;
+                        type = 'expense';
+                    } else if (category === '投資') {
+                        newInvestCash -= amount;
+                        newNisaTrustCost += amount;
+                        if (newNisaTrustValue !== null) newNisaTrustValue += amount;
+                        newInvestStock += amount;
+                        type = 'transfer';
+                    } else if (category === '配当金') {
+                        if (latestDividendSettings.mode === 'split') {
+                            investAmt = Math.floor(amount * (latestDividendSettings.investRatio / 100));
+                            const rest = amount - investAmt;
+                            isSplit = true;
+                            newInvestCash += investAmt;
+                            if (latestDividendSettings.otherTarget === 'defense') {
+                                defenseAmt = rest;
+                                newDefenseFund += rest;
+                                memoSuffix = '(投資/生活防衛按分)';
+                            } else {
+                                poolAmt = rest;
+                                if (!newTargetItem) {
+                                    newTargetItem = { name: 'プール金', targetAmount: 100000, currentAmount: rest };
+                                } else {
+                                    newTargetItem.currentAmount += rest;
+                                }
+                                memoSuffix = '(投資/プール按分)';
+                            }
+                        } else {
+                            newInvestCash += amount;
+                        }
+                        type = 'income';
+                    } else if (category === '臨時収入') {
+                        if (latestAppMode === 'technical' && newTargetItem && latestSurplus === 'target') {
+                            investAmt = Math.floor(amount * (latestTempRatio / 100));
+                            poolAmt = amount - investAmt;
+                            isSplit = true;
+                            newInvestCash += investAmt;
+                            newTargetItem.currentAmount += poolAmt;
+                            memoSuffix = '(投資/プール按分済)';
+                        } else {
+                            newInvestCash += amount;
+                        }
+                        type = 'income';
+                    } else if (category === '投資回収') {
+                        newInvestCash += amount;
+                        newNisaTrustCost = Math.max(0, newNisaTrustCost - amount);
+                        if (newNisaTrustValue !== null) newNisaTrustValue = Math.max(0, newNisaTrustValue - amount);
+                        newInvestStock = Math.max(0, newInvestStock - amount);
+                        type = 'income';
+                    } else if (category === '積立取崩') {
+                        newSavings += amount;
+                        type = 'income';
                     }
-                } else {
-                    newInvestCash += amount;
-                }
-                type = 'income';
-            } else if (category === '臨時収入') {
-                const normalizedSurplus = surplusAction === 'save' ? 'invest' : surplusAction;
-                if (appMode === 'technical' && newTargetItem && normalizedSurplus === 'target') {
-                    investAmt = Math.floor(amount * (tempIncomeInvestRatio / 100));
-                    poolAmt = amount - investAmt;
-                    isSplit = true;
-                    newInvestCash += investAmt;
-                    newTargetItem.currentAmount += poolAmt;
-                    memoSuffix = '(投資/プール按分済)';
-                } else {
-                    newInvestCash += amount;
-                }
-                type = 'income';
-            } else if (category === '投資回収') {
-                newInvestCash += amount;
-                newNisaTrustCost = Math.max(0, newNisaTrustCost - amount);
-                if (newNisaTrustValue !== null) newNisaTrustValue = Math.max(0, newNisaTrustValue - amount);
-                newInvestStock = Math.max(0, newInvestStock - amount);
-                type = 'income';
-            } else if (category === '積立取崩') {
-                newSavings += amount;
-                type = 'income';
+
+                    const now = new Date();
+                    recordDate.setHours(now.getHours(), now.getMinutes());
+
+                    const newHistoryItem: Transaction = {
+                        amount,
+                        category,
+                        memo: cleanMemo,
+                        date: recordDate.toISOString(),
+                        type,
+                    };
+
+                    if (isSplit) {
+                        newHistoryItem.isSplit = true;
+                        newHistoryItem.investAmount = investAmt;
+                        if (poolAmt > 0) newHistoryItem.poolAmount = poolAmt;
+                        if (defenseAmt > 0) newHistoryItem.defenseAmount = defenseAmt;
+                        newHistoryItem.memo = cleanMemo ? `${cleanMemo} ${memoSuffix}` : memoSuffix;
+                    }
+
+                    const updatePayload: Record<string, unknown> = {
+                        history: sanitizeForFirestore([...latestHistory, newHistoryItem]),
+                        savings_balance: newSavings,
+                        defense_fund_balance: newDefenseFund,
+                        invest_cash_balance: newInvestCash,
+                        nisa_trust_cost: newNisaTrustCost,
+                        nisa_trust_value: newNisaTrustValue,
+                        invest_stock_balance: newInvestStock,
+                    };
+
+                    if ((isSplit || category === 'プール金利用') && newTargetItem) {
+                        updatePayload['settings.targetItem'] = sanitizeForFirestore(newTargetItem);
+                        nextTargetForUi = newTargetItem;
+                        shouldUpdateTargetUi = true;
+                    }
+
+                    ensurePayloadWithinLimit(updatePayload);
+                    tx.update(docRef, updatePayload);
+                });
+
+                if (shouldUpdateTargetUi) setTargetItem(nextTargetForUi);
+                setExpense('');
+                setMemo('');
+                loadData();
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : '';
+                alert(
+                    msg.includes('1MB') || msg.includes('残高を超えています')
+                        ? msg
+                        : '保存に失敗しました'
+                );
             }
-
-            const now = new Date();
-            recordDate.setHours(now.getHours(), now.getMinutes());
-
-            const newHistoryItem: Transaction = {
-                amount,
-                category,
-                memo: cleanMemo,
-                date: recordDate.toISOString(),
-                type,
-            };
-
-            if (isSplit) {
-                newHistoryItem.isSplit = true;
-                newHistoryItem.investAmount = investAmt;
-                if (poolAmt > 0) newHistoryItem.poolAmount = poolAmt;
-                if (defenseAmt > 0) newHistoryItem.defenseAmount = defenseAmt;
-                newHistoryItem.memo = cleanMemo ? `${cleanMemo} ${memoSuffix}` : memoSuffix;
-            }
-
-            const newHistory = [...history, newHistoryItem];
-
-            const updatePayload: Record<string, unknown> = {
-                history: sanitizeForFirestore(newHistory),
-                savings_balance: newSavings,
-                defense_fund_balance: newDefenseFund,
-                invest_cash_balance: newInvestCash,
-                nisa_trust_cost: newNisaTrustCost,
-                nisa_trust_value: newNisaTrustValue,
-                invest_stock_balance: newInvestStock,
-            };
-
-            if ((isSplit || category === 'プール金利用') && newTargetItem) {
-                updatePayload['settings.targetItem'] = sanitizeForFirestore(newTargetItem);
-                setTargetItem(newTargetItem);
-            }
-
-            await updateDoc(docRef, updatePayload);
-
-            setExpense('');
-            setMemo('');
-            loadData();
-        } catch {
-            alert('保存に失敗しました');
-        }
+        });
     };
 
     const handleRecover = async () => {
         if (!user) return;
         const rawAmount = Number(recoverAmount);
-        if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
-            alert('有効な金額を入力してください');
-            return;
-        }
         const amount = Math.floor(rawAmount);
-        if (amount > effectiveNisaTrustValue) {
-            alert('投資信託の残高を超えています');
+        if (!Number.isFinite(rawAmount) || amount < 1 || amount > MAX_MONEY_JPY) {
+            alert('有効な金額（1〜10億の整数）を入力してください');
             return;
         }
 
-        try {
-            const docRef = doc(db, 'users', user.uid);
-            const newCost = Math.max(0, nisaTrustCost - amount);
-            const newVal = nisaTrustValue !== null ? Math.max(0, nisaTrustValue - amount) : null;
-            const newInvestStock = Math.max(0, investStock - amount);
-            const newInvestCash = investCash + amount;
-            const now = new Date();
+        await withMutationLock(async () => {
+            try {
+                const docRef = doc(db, 'users', user.uid);
+                await runTransaction(db, async (tx) => {
+                    const snap = await tx.get(docRef);
+                    if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+                    const data = snap.data();
+                    const curInvestStock = Number(data.invest_stock_balance) || 0;
+                    const curCost =
+                        data.nisa_trust_cost !== undefined ? Number(data.nisa_trust_cost) || 0 : curInvestStock;
+                    const curVal: number | null =
+                        data.nisa_trust_value !== undefined && data.nisa_trust_value !== null
+                            ? Number(data.nisa_trust_value)
+                            : null;
+                    const effectiveVal = curVal !== null ? curVal : curCost;
+                    if (amount > effectiveVal) {
+                        throw new Error('投資信託の残高を超えています');
+                    }
+                    const curInvestCash = Number(data.invest_cash_balance ?? data.investment_balance) || 0;
+                    const curHistory: Transaction[] = Array.isArray(data.history) ? data.history : [];
 
-            const newHistory = [
-                ...history,
-                {
-                    amount,
-                    category: '投資回収',
-                    memo: '投資信託から待機資金へ回収',
-                    date: now.toISOString(),
-                    type: 'income' as const,
-                },
-            ];
+                    const newHistory = [
+                        ...curHistory,
+                        {
+                            amount,
+                            category: '投資回収',
+                            memo: '投資信託から待機資金へ回収',
+                            date: new Date().toISOString(),
+                            type: 'income' as const,
+                        },
+                    ];
 
-            await updateDoc(docRef, {
-                nisa_trust_cost: newCost,
-                nisa_trust_value: newVal,
-                invest_stock_balance: newInvestStock,
-                invest_cash_balance: newInvestCash,
-                history: sanitizeForFirestore(newHistory),
-            });
+                    tx.update(docRef, {
+                        nisa_trust_cost: Math.max(0, curCost - amount),
+                        nisa_trust_value: curVal !== null ? Math.max(0, curVal - amount) : null,
+                        invest_stock_balance: Math.max(0, curInvestStock - amount),
+                        invest_cash_balance: curInvestCash + amount,
+                        history: sanitizeForFirestore(newHistory),
+                    });
+                });
 
-            setIsRecoverModalOpen(false);
-            setRecoverAmount('');
-            loadData();
-        } catch {
-            alert('回収処理に失敗しました');
-        }
+                setIsRecoverModalOpen(false);
+                setRecoverAmount('');
+                loadData();
+            } catch (err) {
+                alert(err instanceof Error && err.message.includes('残高') ? err.message : '回収処理に失敗しました');
+            }
+        });
     };
 
     // 画面が描き直されてから備えの位置まで動かす
@@ -1229,33 +1410,53 @@ export default function Home() {
             return false;
         }
 
-        try {
-            const docRef = doc(db, 'users', user.uid);
-            const isDeposit = move.mode === 'deposit';
-            const isFromInvestCash = isDeposit && move.source === 'investCash';
-            const next = applyReserveMove(move, { reserve: defenseFund, investCash });
-            const newRecord: Transaction = {
-                amount: move.amount,
-                category: isDeposit ? '生活防衛へ' : '生活防衛利用',
-                memo: move.memo.trim() || (isFromInvestCash ? '投資の待機から' : ''),
-                date: new Date().toISOString(),
-                type: isDeposit ? 'transfer' : 'expense',
-                ...(isFromInvestCash ? { fundedFrom: 'investCash' as const } : {}),
-            };
+        const result = await withMutationLock(async () => {
+            try {
+                const docRef = doc(db, 'users', user.uid);
+                const isDeposit = move.mode === 'deposit';
+                const isFromInvestCash = isDeposit && move.source === 'investCash';
 
-            await updateDoc(docRef, {
-                defense_fund_balance: next.reserve,
-                ...(isFromInvestCash ? { invest_cash_balance: next.investCash } : {}),
-                history: sanitizeForFirestore([...history, newRecord]),
-            });
-            // 読み込み中は画面全体が入れ替わるので、結果が見える位置に戻す
-            await loadData();
-            showReserve();
-            return true;
-        } catch {
-            alert('備えの更新に失敗しました');
-            return false;
-        }
+                await runTransaction(db, async (tx) => {
+                    const snap = await tx.get(docRef);
+                    if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+                    const data = snap.data();
+                    const curReserve = Number(data.defense_fund_balance) || 0;
+                    const curInvestCash = Number(data.invest_cash_balance ?? data.investment_balance) || 0;
+                    const latestPreview = previewReserveMove(move, {
+                        reserve: curReserve,
+                        investCash: curInvestCash,
+                        monthlyExpense: monthlyBaseExpense,
+                    });
+                    if (!latestPreview.canSubmit) {
+                        throw new Error(latestPreview.message || '有効な金額を入力してください');
+                    }
+                    const next = applyReserveMove(move, { reserve: curReserve, investCash: curInvestCash });
+                    const curHistory: Transaction[] = Array.isArray(data.history) ? data.history : [];
+                    const newRecord: Transaction = {
+                        amount: move.amount,
+                        category: isDeposit ? '生活防衛へ' : '生活防衛利用',
+                        memo: move.memo.trim().slice(0, 200) || (isFromInvestCash ? '投資の待機から' : ''),
+                        date: new Date().toISOString(),
+                        type: isDeposit ? 'transfer' : 'expense',
+                        ...(isFromInvestCash ? { fundedFrom: 'investCash' as const } : {}),
+                    };
+
+                    tx.update(docRef, {
+                        defense_fund_balance: next.reserve,
+                        ...(isFromInvestCash ? { invest_cash_balance: next.investCash } : {}),
+                        history: sanitizeForFirestore([...curHistory, newRecord]),
+                    });
+                });
+
+                await loadData();
+                showReserve();
+                return true;
+            } catch (err) {
+                alert(err instanceof Error && err.message.includes('残高') ? err.message : '備えの更新に失敗しました');
+                return false;
+            }
+        });
+        return result === true;
     };
 
     const handleSaveTrustValue = async () => {
@@ -1264,21 +1465,25 @@ export default function Home() {
         let nextVal: number | null = null;
         if (trimmed !== '') {
             const num = Number(trimmed);
-            if (!Number.isFinite(num) || num < 0) {
-                alert('0以上の正しい金額を入力してください（空欄で元本と同額に戻ります）');
+            if (!Number.isFinite(num) || num < 0 || num > MAX_MONEY_JPY) {
+                alert('0〜10億の正しい金額を入力してください（空欄で元本と同額に戻ります）');
                 return;
             }
             nextVal = Math.floor(num);
         }
-        try {
-            const docRef = doc(db, 'users', user.uid);
-            await updateDoc(docRef, { nisa_trust_value: nextVal });
-            setNisaTrustValue(nextVal);
-            setIsTrustModalOpen(false);
-            loadData();
-        } catch {
-            alert('評価額の保存に失敗しました');
-        }
+        await withMutationLock(async () => {
+            try {
+                const docRef = doc(db, 'users', user.uid);
+                await runTransaction(db, async (tx) => {
+                    tx.update(docRef, { nisa_trust_value: nextVal });
+                });
+                setNisaTrustValue(nextVal);
+                setIsTrustModalOpen(false);
+                loadData();
+            } catch {
+                alert('評価額の保存に失敗しました');
+            }
+        });
     };
 
     const handlePurchaseTarget = async () => {
@@ -1289,267 +1494,320 @@ export default function Home() {
         );
         if (!confirmPurchase) return;
 
-        try {
-            const docRef = doc(db, 'users', user.uid);
-            const now = new Date();
-            const purchaseAmount = targetItem.currentAmount;
+        await withMutationLock(async () => {
+            try {
+                const docRef = doc(db, 'users', user.uid);
+                let usedName = targetItem.name;
+                let updatedTarget: TargetItem | null = null;
 
-            const withdrawRecord: Transaction = {
-                amount: purchaseAmount,
-                category: 'プール金利用',
-                memo: `プール金より: ${targetItem.name}`,
-                date: now.toISOString(),
-                type: 'expense',
-            };
+                await runTransaction(db, async (tx) => {
+                    const snap = await tx.get(docRef);
+                    if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+                    const data = snap.data();
+                    const curTarget: TargetItem | null = data.settings?.targetItem || null;
+                    if (!curTarget || curTarget.currentAmount <= 0) {
+                        throw new Error('取り置きの残高がありません');
+                    }
+                    usedName = curTarget.name;
+                    const curHistory: Transaction[] = Array.isArray(data.history) ? data.history : [];
+                    const withdrawRecord: Transaction = {
+                        amount: curTarget.currentAmount,
+                        category: 'プール金利用',
+                        memo: `プール金より: ${curTarget.name}`,
+                        date: new Date().toISOString(),
+                        type: 'expense',
+                    };
+                    updatedTarget = { ...curTarget, currentAmount: 0 };
 
-            const newHistory = [...history, withdrawRecord];
-            const newSettings = {
-                ...((await getDoc(docRef)).data()?.settings || {}),
-                targetItem: { ...targetItem, currentAmount: 0 },
-            };
+                    tx.update(docRef, {
+                        history: sanitizeForFirestore([...curHistory, withdrawRecord]),
+                        'settings.targetItem': sanitizeForFirestore(updatedTarget),
+                    });
+                });
 
-            await updateDoc(docRef, {
-                history: sanitizeForFirestore(newHistory),
-                settings: sanitizeForFirestore(newSettings),
-            });
-
-            setTargetItem({ ...targetItem, currentAmount: 0 });
-            loadData();
-            alert(`取り置き「${targetItem.name}」を使った記録をつけました。`);
-        } catch {
-            alert('購入処理に失敗しました');
-        }
+                if (updatedTarget) setTargetItem(updatedTarget);
+                loadData();
+                alert(`取り置き「${usedName}」を使った記録をつけました。`);
+            } catch (err) {
+                alert(err instanceof Error && err.message.includes('残高') ? err.message : '購入処理に失敗しました');
+            }
+        });
     };
 
     const handlePartialWithdraw = async () => {
         if (!user || !targetItem) return;
         const rawAmount = Number(withdrawAmount);
-
-        if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
-            alert('有効な金額を入力してください');
-            return;
-        }
         const amount = Math.floor(rawAmount);
-        if (amount > targetItem.currentAmount) {
-            alert('現在の積立額を超えています');
+
+        if (!Number.isFinite(rawAmount) || amount < 1 || amount > MAX_MONEY_JPY) {
+            alert('有効な金額（1〜10億の整数）を入力してください');
             return;
         }
 
-        try {
-            const docRef = doc(db, 'users', user.uid);
-            const now = new Date();
+        await withMutationLock(async () => {
+            try {
+                const docRef = doc(db, 'users', user.uid);
+                let usedName = targetItem.name;
+                let updatedTarget: TargetItem | null = null;
 
-            const withdrawRecord: Transaction = {
-                amount,
-                category: 'プール金利用',
-                memo: `プール金一部利用: ${targetItem.name}`,
-                date: now.toISOString(),
-                type: 'expense',
-            };
+                await runTransaction(db, async (tx) => {
+                    const snap = await tx.get(docRef);
+                    if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+                    const data = snap.data();
+                    const curTarget: TargetItem | null = data.settings?.targetItem || null;
+                    if (!curTarget || amount > curTarget.currentAmount) {
+                        throw new Error('現在の積立額を超えています');
+                    }
+                    usedName = curTarget.name;
+                    const curHistory: Transaction[] = Array.isArray(data.history) ? data.history : [];
+                    const withdrawRecord: Transaction = {
+                        amount,
+                        category: 'プール金利用',
+                        memo: `プール金一部利用: ${curTarget.name}`,
+                        date: new Date().toISOString(),
+                        type: 'expense',
+                    };
+                    updatedTarget = { ...curTarget, currentAmount: curTarget.currentAmount - amount };
 
-            const newHistory = [...history, withdrawRecord];
-            const newCurrentAmount = targetItem.currentAmount - amount;
+                    tx.update(docRef, {
+                        history: sanitizeForFirestore([...curHistory, withdrawRecord]),
+                        'settings.targetItem': sanitizeForFirestore(updatedTarget),
+                    });
+                });
 
-            const newSettings = {
-                ...((await getDoc(docRef)).data()?.settings || {}),
-                targetItem: { ...targetItem, currentAmount: newCurrentAmount },
-            };
-
-            await updateDoc(docRef, {
-                history: sanitizeForFirestore(newHistory),
-                settings: sanitizeForFirestore(newSettings),
-            });
-
-            setTargetItem({ ...targetItem, currentAmount: newCurrentAmount });
-            setIsWithdrawModalOpen(false);
-            setWithdrawAmount('');
-            loadData();
-            alert(`取り置き「${targetItem.name}」から${amount.toLocaleString()}円を使った記録をつけました。`);
-        } catch {
-            alert('取り崩し処理に失敗しました');
-        }
+                if (updatedTarget) setTargetItem(updatedTarget);
+                setIsWithdrawModalOpen(false);
+                setWithdrawAmount('');
+                loadData();
+                alert(`取り置き「${usedName}」から${amount.toLocaleString()}円を使った記録をつけました。`);
+            } catch (err) {
+                alert(err instanceof Error && err.message.includes('積立額') ? err.message : '取り崩し処理に失敗しました');
+            }
+        });
     };
 
     const handleUpdateSettings = async () => {
         if (!user) return;
-        try {
-            const docRef = doc(db, 'users', user.uid);
-            const confirmAdd = confirm(`設定を更新しますか？\n(残高リセット値も適用されます)`);
-            if (!confirmAdd) return;
+        const confirmAdd = confirm(`設定を更新しますか？\n(残高リセット値も適用されます)`);
+        if (!confirmAdd) return;
 
-            const safePayday = Math.max(1, Math.min(31, Math.floor(Number(payday) || 25)));
-            const safeNisa = {
-                ...nisaSettings,
-                amount: Math.max(0, Math.min(100000000, Math.floor(Number(nisaSettings.amount) || 0))),
-                day: Math.max(1, Math.min(31, Math.floor(Number(nisaSettings.day) || 1))),
-            };
-            const safeRatio = Math.max(0, Math.min(100, Math.floor(Number(tempIncomeInvestRatio) || 0)));
-            const safeDailyBudget = Math.max(0, Math.min(100000000, Math.floor(Number(dailyBudget) || 0)));
-            const safeMonthlyLivingBudget = Math.max(0, Math.min(1000000000, Math.floor(Number(monthlyLivingBudget) || 0)));
-            const safeMonthlySavingTarget = Math.max(0, Math.min(1000000000, Math.floor(Number(monthlySavingTarget) || 0)));
-            const safeMonthlyDefenseTarget = Math.max(0, Math.min(1000000000, Math.floor(Number(monthlyDefenseTarget) || 0)));
-            const safeMonthlyInvestmentTarget = Math.max(0, Math.min(1000000000, Math.floor(Number(monthlyInvestmentTarget) || 0)));
-            const safeTargetItem = targetItem
-                ? {
-                      name: String(targetItem.name || '').trim().slice(0, 50),
-                      targetAmount: Math.max(0, Math.min(1000000000, Math.floor(Number(targetItem.targetAmount) || 0))),
-                      currentAmount: Math.max(0, Math.min(1000000000, Math.floor(Number(targetItem.currentAmount) || 0))),
-                  }
-                : null;
+        await withMutationLock(async () => {
+            try {
+                const docRef = doc(db, 'users', user.uid);
+                const clampBalance = (v: unknown, fallback: number, min = -MAX_MONEY_JPY) => {
+                    const n = Number(v);
+                    if (!Number.isFinite(n)) return fallback;
+                    return Math.max(min, Math.min(MAX_MONEY_JPY, Math.floor(n)));
+                };
 
-            const newSettings = {
-                appMode,
-                tempIncomeInvestRatio: safeRatio,
-                dividendSettings: {
-                    mode: dividendSettings.mode,
-                    investRatio: Math.max(0, Math.min(100, Math.floor(Number(dividendSettings.investRatio) || 0))),
-                    otherTarget: dividendSettings.otherTarget,
-                },
-                dailyBudget: safeDailyBudget,
-                monthlyLivingBudget: safeMonthlyLivingBudget,
-                livingBudgetMode,
-                payday: safePayday,
-                monthlySavingTarget: safeMonthlySavingTarget,
-                monthlyDefenseTarget: safeMonthlyDefenseTarget,
-                monthlyInvestmentTarget: safeMonthlyInvestmentTarget,
-                isCsvMode,
-                theme,
-                nisaSettings: safeNisa,
-                isTacticsMode: appMode === 'simple' ? false : isTacticsMode,
-                isUnlimitedArchive,
-                surplusAction: surplusAction === 'save' ? 'invest' : surplusAction,
-                targetItem: safeTargetItem,
-                lastProcessedPayday: lastProcessedPaydayState,
-            };
+                const safePayday = Math.max(1, Math.min(31, Math.floor(Number(payday) || 25)));
+                const safeNisa = {
+                    ...nisaSettings,
+                    amount: Math.max(0, Math.min(100000000, Math.floor(Number(nisaSettings.amount) || 0))),
+                    day: Math.max(1, Math.min(31, Math.floor(Number(nisaSettings.day) || 1))),
+                };
+                const safeRatio = Math.max(0, Math.min(100, Math.floor(Number(tempIncomeInvestRatio) || 0)));
+                const safeDailyBudget = Math.max(0, Math.min(100000000, Math.floor(Number(dailyBudget) || 0)));
+                const safeMonthlyLivingBudget = Math.max(0, Math.min(MAX_MONEY_JPY, Math.floor(Number(monthlyLivingBudget) || 0)));
+                const safeMonthlySavingTarget = Math.max(0, Math.min(MAX_MONEY_JPY, Math.floor(Number(monthlySavingTarget) || 0)));
+                const safeMonthlyDefenseTarget = Math.max(0, Math.min(MAX_MONEY_JPY, Math.floor(Number(monthlyDefenseTarget) || 0)));
+                const safeMonthlyInvestmentTarget = Math.max(0, Math.min(MAX_MONEY_JPY, Math.floor(Number(monthlyInvestmentTarget) || 0)));
+                const safeTargetItem = targetItem
+                    ? {
+                          name: String(targetItem.name || '').trim().slice(0, 50),
+                          targetAmount: Math.max(0, Math.min(MAX_MONEY_JPY, Math.floor(Number(targetItem.targetAmount) || 0))),
+                          currentAmount: Math.max(0, Math.min(MAX_MONEY_JPY, Math.floor(Number(targetItem.currentAmount) || 0))),
+                      }
+                    : null;
 
-            const safeResetLiving = Number.isFinite(Number(tempResetValues.living))
-                ? Math.floor(Number(tempResetValues.living))
-                : balance;
-            const safeResetSpecial = Number.isFinite(Number(tempResetValues.special))
-                ? Math.floor(Number(tempResetValues.special))
-                : savings;
-            const safeResetDefenseFund = Number.isFinite(Number(tempResetValues.defenseFund))
-                ? Math.floor(Number(tempResetValues.defenseFund))
-                : defenseFund;
-            const safeResetInvestCash = Number.isFinite(Number(tempResetValues.investCash))
-                ? Math.floor(Number(tempResetValues.investCash))
-                : investCash;
-            const safeResetTrustCost = Number.isFinite(Number(tempResetValues.nisaTrustCost))
-                ? Math.max(0, Math.floor(Number(tempResetValues.nisaTrustCost)))
-                : nisaTrustCost;
-            const trimmedTrustVal = tempResetValues.nisaTrustValueInput.trim();
-            const safeResetTrustVal =
-                trimmedTrustVal === ''
-                    ? null
-                    : Number.isFinite(Number(trimmedTrustVal))
-                    ? Math.max(0, Math.floor(Number(trimmedTrustVal)))
-                    : nisaTrustValue;
+                const safeResetLiving = clampBalance(tempResetValues.living, balance, -MAX_MONEY_JPY);
+                const safeResetSpecial = clampBalance(tempResetValues.special, savings, -MAX_MONEY_JPY);
+                const safeResetDefenseFund = clampBalance(tempResetValues.defenseFund, defenseFund, 0);
+                const safeResetInvestCash = clampBalance(tempResetValues.investCash, investCash, -MAX_MONEY_JPY);
+                const safeResetTrustCost = clampBalance(tempResetValues.nisaTrustCost, nisaTrustCost, 0);
+                const trimmedTrustVal = tempResetValues.nisaTrustValueInput.trim();
+                const safeResetTrustVal =
+                    trimmedTrustVal === ''
+                        ? null
+                        : clampBalance(trimmedTrustVal, nisaTrustValue ?? 0, 0);
 
-            const diff = safeResetLiving - balance;
-            const newHistory = [...history];
-            if (diff !== 0) {
-                newHistory.push({
-                    amount: Math.abs(diff),
-                    category: 'その他',
-                    memo: '手動による残高調整',
-                    date: new Date().toISOString(),
-                    type: diff > 0 ? 'income' : 'expense',
+                const safeSubs = subscriptions.slice(0, 50);
+
+                await runTransaction(db, async (tx) => {
+                    const snap = await tx.get(docRef);
+                    if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+                    const data = snap.data();
+                    const latestSettings = data.settings || {};
+                    const latestHistory: Transaction[] = Array.isArray(data.history) ? data.history : [];
+
+                    const newSettings = {
+                        appMode,
+                        tempIncomeInvestRatio: safeRatio,
+                        dividendSettings: {
+                            mode: dividendSettings.mode,
+                            investRatio: Math.max(0, Math.min(100, Math.floor(Number(dividendSettings.investRatio) || 0))),
+                            otherTarget: dividendSettings.otherTarget,
+                        },
+                        dailyBudget: safeDailyBudget,
+                        monthlyLivingBudget: safeMonthlyLivingBudget,
+                        livingBudgetMode,
+                        payday: safePayday,
+                        monthlySavingTarget: safeMonthlySavingTarget,
+                        monthlyDefenseTarget: safeMonthlyDefenseTarget,
+                        monthlyInvestmentTarget: safeMonthlyInvestmentTarget,
+                        isCsvMode,
+                        theme,
+                        nisaSettings: safeNisa,
+                        isTacticsMode: appMode === 'simple' ? false : isTacticsMode,
+                        // サーバー経由で解放済みのフラグのみ維持する
+                        isUnlimitedArchive: latestSettings.isUnlimitedArchive === true,
+                        surplusAction: surplusAction === 'save' ? 'invest' : surplusAction,
+                        targetItem: safeTargetItem,
+                        lastProcessedPayday: latestSettings.lastProcessedPayday || lastProcessedPaydayState,
+                    };
+
+                    const diff = safeResetLiving - balance;
+                    const updatePayload: Record<string, unknown> = {
+                        settings: sanitizeForFirestore(newSettings),
+                        subscriptions: sanitizeForFirestore(safeSubs),
+                        savings_balance: safeResetSpecial,
+                        defense_fund_balance: safeResetDefenseFund,
+                        invest_cash_balance: safeResetInvestCash,
+                        nisa_trust_cost: safeResetTrustCost,
+                        nisa_trust_value: safeResetTrustVal,
+                        invest_stock_balance: safeResetTrustCost,
+                    };
+                    if (diff !== 0) {
+                        updatePayload.history = sanitizeForFirestore([
+                            ...latestHistory,
+                            {
+                                amount: Math.abs(diff),
+                                category: 'その他',
+                                memo: '手動による残高調整',
+                                date: new Date().toISOString(),
+                                type: diff > 0 ? 'income' : 'expense',
+                            },
+                        ]);
+                    }
+                    ensurePayloadWithinLimit(updatePayload);
+                    tx.update(docRef, updatePayload);
                 });
+
+                setIsSettingMode(false);
+                loadData();
+            } catch {
+                alert('更新失敗');
             }
-
-            await updateDoc(docRef, {
-                settings: sanitizeForFirestore(newSettings),
-                subscriptions: sanitizeForFirestore(subscriptions),
-                savings_balance: safeResetSpecial,
-                defense_fund_balance: safeResetDefenseFund,
-                invest_cash_balance: safeResetInvestCash,
-                nisa_trust_cost: safeResetTrustCost,
-                nisa_trust_value: safeResetTrustVal,
-                invest_stock_balance: safeResetTrustCost,
-                history: sanitizeForFirestore(newHistory),
-            });
-
-            setIsSettingMode(false);
-            loadData();
-        } catch {
-            alert('更新失敗');
-        }
+        });
     };
 
     const deleteItem = async (index: number) => {
         if (!user) return;
-        if (!confirm('削除しますか？')) return;
-        setIsEditModalOpen(false);
         const item = history[index];
+        if (!item) return;
+        const confirmMsg = item.stockSymbol
+            ? 'この記録は株の売買・配当の履歴です。削除しても「株」画面の保有株数は自動では戻りません（待機資金などの残高のみ戻ります）。削除しますか？'
+            : '削除しますか？';
+        if (!confirm(confirmMsg)) return;
+        setIsEditModalOpen(false);
 
-        const docRef = doc(db, 'users', user.uid);
-        const docSnap = await getDoc(docRef);
-        const currentData = docSnap.data();
-        const currentSettings = currentData?.settings || {};
-        const currentTargetItem = currentSettings.targetItem ? { ...currentSettings.targetItem } : null;
+        await withMutationLock(async () => {
+            try {
+                const docRef = doc(db, 'users', user.uid);
+                await runTransaction(db, async (tx) => {
+                    const snap = await tx.get(docRef);
+                    if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+                    const currentData = snap.data();
+                    const currentSettings = currentData?.settings || {};
+                    const currentTargetItem = currentSettings.targetItem ? { ...currentSettings.targetItem } : null;
+                    const curHistory: Transaction[] = Array.isArray(currentData.history) ? currentData.history : [];
 
-        let ns = savings;
-        let ndf = defenseFund;
-        let nic = investCash;
-        let ntc = nisaTrustCost;
-        let ntv = nisaTrustValue;
-        let nis = investStock;
+                    const targetIdx = curHistory.findIndex(
+                        (h) =>
+                            h.date === item.date &&
+                            h.amount === item.amount &&
+                            h.category === item.category &&
+                            h.memo === item.memo
+                    );
+                    if (targetIdx < 0) {
+                        throw new Error('対象の記録が見つかりませんでした（他の端末で変更された可能性があります）');
+                    }
+                    const targetItemRec = curHistory[targetIdx];
 
-        if (item.category === '特別支出' || item.category === 'コントロール') ns += item.amount;
-        else if (item.category === 'プール金利用') {
-            if (currentTargetItem) currentTargetItem.currentAmount += item.amount;
-        } else if (item.category === '貯金') nic += item.amount;
-        else if (item.category === '生活防衛へ') {
-            ndf = Math.max(0, ndf - item.amount);
-            if (item.fundedFrom === 'investCash') nic += item.amount;
-        } else if (item.category === '生活防衛利用') ndf += item.amount;
-        else if (item.category === '投資') {
-            nic += item.amount;
-            if (!item.stockSymbol) {
-                ntc = Math.max(0, ntc - item.amount);
-                if (ntv !== null) ntv = Math.max(0, ntv - item.amount);
-                nis = Math.max(0, nis - item.amount);
+                    let ns = Number(currentData.savings_balance) || 0;
+                    let ndf = Number(currentData.defense_fund_balance) || 0;
+                    let nic = Number(currentData.invest_cash_balance ?? currentData.investment_balance) || 0;
+                    let nis = Number(currentData.invest_stock_balance) || 0;
+                    let ntc =
+                        currentData.nisa_trust_cost !== undefined ? Number(currentData.nisa_trust_cost) || 0 : nis;
+                    let ntv: number | null =
+                        currentData.nisa_trust_value !== undefined && currentData.nisa_trust_value !== null
+                            ? Number(currentData.nisa_trust_value)
+                            : null;
+
+                    if (targetItemRec.category === '特別支出' || targetItemRec.category === 'コントロール') ns += targetItemRec.amount;
+                    else if (targetItemRec.category === 'プール金利用') {
+                        if (currentTargetItem) currentTargetItem.currentAmount += targetItemRec.amount;
+                    } else if (targetItemRec.category === '貯金') nic += targetItemRec.amount;
+                    else if (targetItemRec.category === '生活防衛へ') {
+                        ndf = Math.max(0, ndf - targetItemRec.amount);
+                        if (targetItemRec.fundedFrom === 'investCash') nic += targetItemRec.amount;
+                    } else if (targetItemRec.category === '生活防衛利用') ndf += targetItemRec.amount;
+                    else if (targetItemRec.category === '投資') {
+                        nic += targetItemRec.amount;
+                        if (!targetItemRec.stockSymbol) {
+                            ntc = Math.max(0, ntc - targetItemRec.amount);
+                            if (ntv !== null) ntv = Math.max(0, ntv - targetItemRec.amount);
+                            nis = Math.max(0, nis - targetItemRec.amount);
+                        }
+                    } else if (targetItemRec.category === '配当金' || targetItemRec.category === '臨時収入') {
+                        if (targetItemRec.isSplit) {
+                            nic -= targetItemRec.investAmount || 0;
+                            if (currentTargetItem && targetItemRec.poolAmount) {
+                                currentTargetItem.currentAmount = Math.max(
+                                    0,
+                                    currentTargetItem.currentAmount - targetItemRec.poolAmount
+                                );
+                            }
+                            if (targetItemRec.defenseAmount) {
+                                ndf = Math.max(0, ndf - targetItemRec.defenseAmount);
+                            }
+                        } else {
+                            nic -= targetItemRec.amount;
+                        }
+                    } else if (targetItemRec.category === '投資回収') {
+                        nic -= targetItemRec.amount;
+                        if (!targetItemRec.stockSymbol) {
+                            ntc += targetItemRec.amount;
+                            if (ntv !== null) ntv += targetItemRec.amount;
+                            nis += targetItemRec.amount;
+                        }
+                    } else if (targetItemRec.category === '積立取崩') {
+                        ns -= targetItemRec.amount;
+                    }
+
+                    const newH = curHistory.filter((_, i) => i !== targetIdx);
+                    const updatePayload: Record<string, unknown> = {
+                        history: sanitizeForFirestore(newH),
+                        savings_balance: ns,
+                        defense_fund_balance: ndf,
+                        invest_cash_balance: nic,
+                        nisa_trust_cost: ntc,
+                        nisa_trust_value: ntv,
+                        invest_stock_balance: nis,
+                    };
+                    if (targetItemRec.isSplit || targetItemRec.category === 'プール金利用') {
+                        updatePayload['settings.targetItem'] = sanitizeForFirestore(currentTargetItem);
+                    }
+
+                    tx.update(docRef, updatePayload);
+                });
+                loadData();
+            } catch (err) {
+                alert(err instanceof Error && err.message.includes('他の端末') ? err.message : '削除に失敗しました');
+                loadData();
             }
-        } else if (item.category === '配当金' || item.category === '臨時収入') {
-            if (item.isSplit) {
-                nic -= item.investAmount || 0;
-                if (currentTargetItem && item.poolAmount) {
-                    currentTargetItem.currentAmount = Math.max(0, currentTargetItem.currentAmount - item.poolAmount);
-                }
-                if (item.defenseAmount) {
-                    ndf = Math.max(0, ndf - item.defenseAmount);
-                }
-            } else {
-                nic -= item.amount;
-            }
-        } else if (item.category === '投資回収') {
-            nic -= item.amount;
-            if (!item.stockSymbol) {
-                ntc += item.amount;
-                if (ntv !== null) ntv += item.amount;
-                nis += item.amount;
-            }
-        } else if (item.category === '積立取崩') {
-            ns -= item.amount;
-        }
-
-        const newH = history.filter((_, i) => i !== index);
-
-        const updatePayload: Record<string, unknown> = {
-            history: sanitizeForFirestore(newH),
-            savings_balance: ns,
-            defense_fund_balance: ndf,
-            invest_cash_balance: nic,
-            nisa_trust_cost: ntc,
-            nisa_trust_value: ntv,
-            invest_stock_balance: nis,
-        };
-        if (item.isSplit || item.category === 'プール金利用') {
-            updatePayload['settings.targetItem'] = sanitizeForFirestore(currentTargetItem);
-        }
-
-        await updateDoc(docRef, updatePayload);
-        loadData();
+        });
     };
 
     const startEdit = (index: number) => {
@@ -1569,15 +1827,20 @@ export default function Home() {
         if (editIndex === null || !user) return;
 
         const rawNewAmount = Number(editForm.amount);
-        if (!Number.isFinite(rawNewAmount) || rawNewAmount <= 0 || rawNewAmount > 1000000000) {
-            alert('有効な金額（1〜10億の正の数値）を入力してください');
+        const newAmount = Math.floor(rawNewAmount);
+        if (!Number.isFinite(rawNewAmount) || newAmount < 1 || newAmount > MAX_MONEY_JPY) {
+            alert('有効な金額（1〜10億の整数）を入力してください');
             return;
         }
-        const newAmount = Math.floor(rawNewAmount);
 
         const updateDate = new Date(editForm.date);
-        if (!editForm.date || isNaN(updateDate.getTime())) {
-            alert('有効な日付を選択してください');
+        if (
+            !editForm.date ||
+            isNaN(updateDate.getTime()) ||
+            updateDate.getFullYear() < 2000 ||
+            updateDate.getFullYear() > 2100
+        ) {
+            alert('有効な日付（2000〜2100年）を選択してください');
             return;
         }
 
@@ -1587,192 +1850,250 @@ export default function Home() {
             return;
         }
 
+        const oldItemSnapshot = history[editIndex];
+        if (!oldItemSnapshot) return;
+
+        const isStockCategory = (cat: string) => cat === '投資' || cat === '投資回収' || cat === '配当金';
+        let keepsStockSymbol = Boolean(oldItemSnapshot.stockSymbol);
+        if (oldItemSnapshot.stockSymbol && !isStockCategory(editForm.category)) {
+            const ok = confirm('株の記録を通常のカテゴリに変更すると、株との紐づけが外れます。変更してよろしいですか？');
+            if (!ok) return;
+            keepsStockSymbol = false;
+        }
+
         const cleanEditMemo = String(editForm.memo || '').trim().slice(0, 200);
 
-        try {
-            const docRef = doc(db, 'users', user.uid);
-            const docSnap = await getDoc(docRef);
-            const currentSettings = docSnap.data()?.settings || {};
-            let currentTargetItem = currentSettings.targetItem ? { ...currentSettings.targetItem } : null;
+        await withMutationLock(async () => {
+            try {
+                const docRef = doc(db, 'users', user.uid);
+                await runTransaction(db, async (tx) => {
+                    const docSnap = await tx.get(docRef);
+                    if (!docSnap.exists()) throw new Error('ユーザーデータが見つかりません');
+                    const data = docSnap.data();
+                    const currentSettings = data?.settings || {};
+                    let currentTargetItem: TargetItem | null = currentSettings.targetItem
+                        ? { ...currentSettings.targetItem }
+                        : null;
+                    const curHistory: Transaction[] = Array.isArray(data.history) ? data.history : [];
 
-            const oldItem = history[editIndex];
-            let ns = savings;
-            let ndf = defenseFund;
-            let nic = investCash;
-            let ntc = nisaTrustCost;
-            let ntv = nisaTrustValue;
-            let nis = investStock;
-
-            // 1. 旧トランザクションの巻き戻し
-            if (oldItem.category === '特別支出' || oldItem.category === 'コントロール') ns += oldItem.amount;
-            else if (oldItem.category === 'プール金利用') {
-                if (currentTargetItem) currentTargetItem.currentAmount += oldItem.amount;
-            } else if (oldItem.category === '貯金') nic += oldItem.amount;
-            else if (oldItem.category === '生活防衛へ') {
-                ndf = Math.max(0, ndf - oldItem.amount);
-                if (oldItem.fundedFrom === 'investCash') nic += oldItem.amount;
-            } else if (oldItem.category === '生活防衛利用') ndf += oldItem.amount;
-            else if (oldItem.category === '投資') {
-                nic += oldItem.amount;
-                if (!oldItem.stockSymbol) {
-                    ntc = Math.max(0, ntc - oldItem.amount);
-                    if (ntv !== null) ntv = Math.max(0, ntv - oldItem.amount);
-                    nis = Math.max(0, nis - oldItem.amount);
-                }
-            } else if (oldItem.category === '配当金' || oldItem.category === '臨時収入') {
-                if (oldItem.isSplit) {
-                    nic -= oldItem.investAmount || 0;
-                    if (currentTargetItem && oldItem.poolAmount) {
-                        currentTargetItem.currentAmount = Math.max(
-                            0,
-                            currentTargetItem.currentAmount - oldItem.poolAmount
-                        );
+                    const targetIdx = curHistory.findIndex(
+                        (h) =>
+                            h.date === oldItemSnapshot.date &&
+                            h.amount === oldItemSnapshot.amount &&
+                            h.category === oldItemSnapshot.category &&
+                            h.memo === oldItemSnapshot.memo
+                    );
+                    if (targetIdx < 0) {
+                        throw new Error('対象の記録が見つかりませんでした（他の端末で変更された可能性があります）');
                     }
-                    if (oldItem.defenseAmount) {
-                        ndf = Math.max(0, ndf - oldItem.defenseAmount);
-                    }
-                } else {
-                    nic -= oldItem.amount;
-                }
-            } else if (oldItem.category === '投資回収') {
-                nic -= oldItem.amount;
-                if (!oldItem.stockSymbol) {
-                    ntc += oldItem.amount;
-                    if (ntv !== null) ntv += oldItem.amount;
-                    nis += oldItem.amount;
-                }
-            } else if (oldItem.category === '積立取崩') {
-                ns -= oldItem.amount;
-            }
+                    const oldItem = curHistory[targetIdx];
 
-            // 2. 新トランザクションの適用
-            const keepsInvestCashSource =
-                editForm.category === '生活防衛へ' && oldItem.fundedFrom === 'investCash';
-            let isNewSplit = false;
-            let newInvestAmt = newAmount;
-            let newPoolAmt = 0;
-            let newDefenseAmt = 0;
-            const normalizedSurplus = surplusAction === 'save' ? 'invest' : surplusAction;
+                    let ns = Number(data.savings_balance) || 0;
+                    let ndf = Number(data.defense_fund_balance) || 0;
+                    let nic = Number(data.invest_cash_balance ?? data.investment_balance) || 0;
+                    let nis = Number(data.invest_stock_balance) || 0;
+                    let ntc = data.nisa_trust_cost !== undefined ? Number(data.nisa_trust_cost) || 0 : nis;
+                    let ntv: number | null =
+                        data.nisa_trust_value !== undefined && data.nisa_trust_value !== null
+                            ? Number(data.nisa_trust_value)
+                            : null;
 
-            if (editForm.category === '特別支出' || editForm.category === 'コントロール') ns -= newAmount;
-            else if (editForm.category === 'プール金利用') {
-                if (currentTargetItem) currentTargetItem.currentAmount = Math.max(0, currentTargetItem.currentAmount - newAmount);
-            } else if (editForm.category === '貯金') nic -= newAmount;
-            else if (editForm.category === '生活防衛へ') {
-                ndf += newAmount;
-                if (keepsInvestCashSource) nic -= newAmount;
-            } else if (editForm.category === '生活防衛利用') ndf = Math.max(0, ndf - newAmount);
-            else if (editForm.category === '投資') {
-                nic -= newAmount;
-                if (!oldItem.stockSymbol) {
-                    ntc += newAmount;
-                    if (ntv !== null) ntv += newAmount;
-                    nis += newAmount;
-                }
-            } else if (editForm.category === '配当金') {
-                if (dividendSettings.mode === 'split') {
-                    newInvestAmt = Math.floor(newAmount * (dividendSettings.investRatio / 100));
-                    const rest = newAmount - newInvestAmt;
-                    isNewSplit = true;
-                    nic += newInvestAmt;
-                    if (dividendSettings.otherTarget === 'defense') {
-                        newDefenseAmt = rest;
-                        ndf += rest;
-                    } else {
-                        newPoolAmt = rest;
-                        if (!currentTargetItem) {
-                            currentTargetItem = { name: 'プール金', targetAmount: 100000, currentAmount: rest };
-                        } else {
-                            currentTargetItem.currentAmount += rest;
+                    const latestAppMode: AppMode = currentSettings.appMode || 'simple';
+                    const latestSurplus =
+                        (currentSettings.surplusAction || 'invest') === 'save'
+                            ? 'invest'
+                            : currentSettings.surplusAction || 'invest';
+                    const latestTempRatio =
+                        currentSettings.tempIncomeInvestRatio !== undefined
+                            ? Number(currentSettings.tempIncomeInvestRatio)
+                            : tempIncomeInvestRatio;
+                    const latestDividendSettings: DividendSettings = currentSettings.dividendSettings
+                        ? {
+                              mode: currentSettings.dividendSettings.mode === 'split' ? 'split' : 'invest100',
+                              investRatio: Number(currentSettings.dividendSettings.investRatio ?? 50),
+                              otherTarget: currentSettings.dividendSettings.otherTarget === 'defense' ? 'defense' : 'target',
+                          }
+                        : dividendSettings;
+
+                    // 1. 旧トランザクションの巻き戻し
+                    if (oldItem.category === '特別支出' || oldItem.category === 'コントロール') ns += oldItem.amount;
+                    else if (oldItem.category === 'プール金利用') {
+                        if (currentTargetItem) currentTargetItem.currentAmount += oldItem.amount;
+                    } else if (oldItem.category === '貯金') nic += oldItem.amount;
+                    else if (oldItem.category === '生活防衛へ') {
+                        ndf = Math.max(0, ndf - oldItem.amount);
+                        if (oldItem.fundedFrom === 'investCash') nic += oldItem.amount;
+                    } else if (oldItem.category === '生活防衛利用') ndf += oldItem.amount;
+                    else if (oldItem.category === '投資') {
+                        nic += oldItem.amount;
+                        if (!oldItem.stockSymbol) {
+                            ntc = Math.max(0, ntc - oldItem.amount);
+                            if (ntv !== null) ntv = Math.max(0, ntv - oldItem.amount);
+                            nis = Math.max(0, nis - oldItem.amount);
                         }
+                    } else if (oldItem.category === '配当金' || oldItem.category === '臨時収入') {
+                        if (oldItem.isSplit) {
+                            nic -= oldItem.investAmount || 0;
+                            if (currentTargetItem && oldItem.poolAmount) {
+                                currentTargetItem.currentAmount = Math.max(
+                                    0,
+                                    currentTargetItem.currentAmount - oldItem.poolAmount
+                                );
+                            }
+                            if (oldItem.defenseAmount) {
+                                ndf = Math.max(0, ndf - oldItem.defenseAmount);
+                            }
+                        } else {
+                            nic -= oldItem.amount;
+                        }
+                    } else if (oldItem.category === '投資回収') {
+                        nic -= oldItem.amount;
+                        if (!oldItem.stockSymbol) {
+                            ntc += oldItem.amount;
+                            if (ntv !== null) ntv += oldItem.amount;
+                            nis += oldItem.amount;
+                        }
+                    } else if (oldItem.category === '積立取崩') {
+                        ns -= oldItem.amount;
                     }
-                } else {
-                    nic += newAmount;
-                }
-            } else if (editForm.category === '臨時収入') {
-                if (appMode === 'technical' && currentTargetItem && normalizedSurplus === 'target') {
-                    newInvestAmt = Math.floor(newAmount * (tempIncomeInvestRatio / 100));
-                    newPoolAmt = newAmount - newInvestAmt;
-                    isNewSplit = true;
-                    nic += newInvestAmt;
-                    currentTargetItem.currentAmount += newPoolAmt;
-                } else {
-                    nic += newAmount;
-                }
-            } else if (editForm.category === '投資回収') {
-                nic += newAmount;
-                if (!oldItem.stockSymbol) {
-                    ntc = Math.max(0, ntc - newAmount);
-                    if (ntv !== null) ntv = Math.max(0, ntv - newAmount);
-                    nis = Math.max(0, nis - newAmount);
-                }
-            } else if (editForm.category === '積立取崩') {
-                ns += newAmount;
+
+                    // 2. 新トランザクションの適用
+                    const keepsInvestCashSource =
+                        editForm.category === '生活防衛へ' && oldItem.fundedFrom === 'investCash';
+                    let isNewSplit = false;
+                    let newInvestAmt = newAmount;
+                    let newPoolAmt = 0;
+                    let newDefenseAmt = 0;
+
+                    if (editForm.category === '特別支出' || editForm.category === 'コントロール') ns -= newAmount;
+                    else if (editForm.category === 'プール金利用') {
+                        if (!currentTargetItem || newAmount > currentTargetItem.currentAmount) {
+                            throw new Error('取り置きの残高を超えています');
+                        }
+                        currentTargetItem.currentAmount -= newAmount;
+                    } else if (editForm.category === '貯金') nic -= newAmount;
+                    else if (editForm.category === '生活防衛へ') {
+                        ndf += newAmount;
+                        if (keepsInvestCashSource) nic -= newAmount;
+                    } else if (editForm.category === '生活防衛利用') {
+                        if (newAmount > ndf) {
+                            throw new Error('備えの残高を超えています');
+                        }
+                        ndf -= newAmount;
+                    } else if (editForm.category === '投資') {
+                        nic -= newAmount;
+                        if (!keepsStockSymbol) {
+                            ntc += newAmount;
+                            if (ntv !== null) ntv += newAmount;
+                            nis += newAmount;
+                        }
+                    } else if (editForm.category === '配当金') {
+                        if (latestDividendSettings.mode === 'split') {
+                            newInvestAmt = Math.floor(newAmount * (latestDividendSettings.investRatio / 100));
+                            const rest = newAmount - newInvestAmt;
+                            isNewSplit = true;
+                            nic += newInvestAmt;
+                            if (latestDividendSettings.otherTarget === 'defense') {
+                                newDefenseAmt = rest;
+                                ndf += rest;
+                            } else {
+                                newPoolAmt = rest;
+                                if (!currentTargetItem) {
+                                    currentTargetItem = { name: 'プール金', targetAmount: 100000, currentAmount: rest };
+                                } else {
+                                    currentTargetItem.currentAmount += rest;
+                                }
+                            }
+                        } else {
+                            nic += newAmount;
+                        }
+                    } else if (editForm.category === '臨時収入') {
+                        if (latestAppMode === 'technical' && currentTargetItem && latestSurplus === 'target') {
+                            newInvestAmt = Math.floor(newAmount * (latestTempRatio / 100));
+                            newPoolAmt = newAmount - newInvestAmt;
+                            isNewSplit = true;
+                            nic += newInvestAmt;
+                            currentTargetItem.currentAmount += newPoolAmt;
+                        } else {
+                            nic += newAmount;
+                        }
+                    } else if (editForm.category === '投資回収') {
+                        nic += newAmount;
+                        if (!keepsStockSymbol) {
+                            ntc = Math.max(0, ntc - newAmount);
+                            if (ntv !== null) ntv = Math.max(0, ntv - newAmount);
+                            nis = Math.max(0, nis - newAmount);
+                        }
+                    } else if (editForm.category === '積立取崩') {
+                        ns += newAmount;
+                    }
+
+                    let newType: 'expense' | 'income' | 'transfer' = 'expense';
+                    if (editForm.category === '投資' || editForm.category === '生活防衛へ') newType = 'transfer';
+                    else if (
+                        editForm.category === '臨時収入' ||
+                        editForm.category === '配当金' ||
+                        editForm.category === '投資回収' ||
+                        editForm.category === '積立取崩'
+                    ) {
+                        newType = 'income';
+                    } else if (editForm.category === 'その他' && oldItem.type === 'income') {
+                        newType = 'income';
+                    }
+
+                    const newHistory = [...curHistory];
+                    const now = new Date();
+                    updateDate.setHours(now.getHours(), now.getMinutes());
+
+                    const updatedHistoryItem: Transaction = {
+                        amount: newAmount,
+                        category: editForm.category,
+                        memo: cleanEditMemo,
+                        date: updateDate.toISOString(),
+                        type: newType,
+                        ...(keepsStockSymbol && oldItem.stockSymbol ? { stockSymbol: oldItem.stockSymbol } : {}),
+                        ...(keepsInvestCashSource ? { fundedFrom: 'investCash' as const } : {}),
+                    };
+
+                    if (isNewSplit) {
+                        updatedHistoryItem.isSplit = true;
+                        updatedHistoryItem.investAmount = newInvestAmt;
+                        if (newPoolAmt > 0) updatedHistoryItem.poolAmount = newPoolAmt;
+                        if (newDefenseAmt > 0) updatedHistoryItem.defenseAmount = newDefenseAmt;
+                    }
+
+                    newHistory[targetIdx] = updatedHistoryItem;
+
+                    const updatePayload: Record<string, unknown> = {
+                        history: sanitizeForFirestore(newHistory),
+                        savings_balance: ns,
+                        defense_fund_balance: ndf,
+                        invest_cash_balance: nic,
+                        nisa_trust_cost: ntc,
+                        nisa_trust_value: ntv,
+                        invest_stock_balance: nis,
+                    };
+
+                    if (
+                        oldItem.isSplit ||
+                        isNewSplit ||
+                        oldItem.category === 'プール金利用' ||
+                        editForm.category === 'プール金利用'
+                    ) {
+                        updatePayload['settings.targetItem'] = sanitizeForFirestore(currentTargetItem);
+                    }
+
+                    tx.update(docRef, updatePayload);
+                });
+
+                setIsEditModalOpen(false);
+                setEditIndex(null);
+                loadData();
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : '';
+                alert(msg.includes('残高') || msg.includes('他の端末') ? msg : '更新に失敗しました');
             }
-
-            let newType: 'expense' | 'income' | 'transfer' = 'expense';
-            if (editForm.category === '投資' || editForm.category === '生活防衛へ') newType = 'transfer';
-            else if (
-                editForm.category === '臨時収入' ||
-                editForm.category === '配当金' ||
-                editForm.category === '投資回収' ||
-                editForm.category === '積立取崩'
-            ) {
-                newType = 'income';
-            } else if (editForm.category === 'その他' && oldItem.type === 'income') {
-                newType = 'income';
-            }
-
-            const newHistory = [...history];
-            const now = new Date();
-            updateDate.setHours(now.getHours(), now.getMinutes());
-
-            const updatedHistoryItem: Transaction = {
-                amount: newAmount,
-                category: editForm.category,
-                memo: cleanEditMemo,
-                date: updateDate.toISOString(),
-                type: newType,
-                stockSymbol: oldItem.stockSymbol,
-                ...(keepsInvestCashSource ? { fundedFrom: 'investCash' as const } : {}),
-            };
-
-            if (isNewSplit) {
-                updatedHistoryItem.isSplit = true;
-                updatedHistoryItem.investAmount = newInvestAmt;
-                if (newPoolAmt > 0) updatedHistoryItem.poolAmount = newPoolAmt;
-                if (newDefenseAmt > 0) updatedHistoryItem.defenseAmount = newDefenseAmt;
-            }
-
-            newHistory[editIndex] = updatedHistoryItem;
-
-            const updatePayload: Record<string, unknown> = {
-                history: sanitizeForFirestore(newHistory),
-                savings_balance: ns,
-                defense_fund_balance: ndf,
-                invest_cash_balance: nic,
-                nisa_trust_cost: ntc,
-                nisa_trust_value: ntv,
-                invest_stock_balance: nis,
-            };
-
-            if (
-                oldItem.isSplit ||
-                isNewSplit ||
-                oldItem.category === 'プール金利用' ||
-                editForm.category === 'プール金利用'
-            ) {
-                updatePayload['settings.targetItem'] = sanitizeForFirestore(currentTargetItem);
-            }
-
-            await updateDoc(docRef, updatePayload);
-
-            setIsEditModalOpen(false);
-            setEditIndex(null);
-            loadData();
-        } catch {
-            alert('更新に失敗しました');
-        }
+        });
     };
 
     // --- Finance画面との連動ハンドラ群 ---
@@ -1797,8 +2118,12 @@ export default function Home() {
         };
         setPortfolio(payloadPortfolio);
         const docRef = doc(db, 'users', user.uid);
-        await updateDoc(docRef, {
+        const payload = {
             portfolio: sanitizeForFirestore(payloadPortfolio),
+        };
+        ensurePayloadWithinLimit(payload);
+        await runTransaction(db, async (tx) => {
+            tx.update(docRef, payload);
         });
     };
 
@@ -1811,109 +2136,141 @@ export default function Home() {
         deductFromWallet: boolean;
     }): Promise<string> => {
         if (!user) return '未ログインです';
+        if (
+            !Number.isFinite(params.shares) ||
+            params.shares <= 0 ||
+            params.shares > MAX_STOCK_SHARES ||
+            !Number.isFinite(params.price) ||
+            params.price <= 0 ||
+            params.price > MAX_STOCK_PRICE
+        ) {
+            throw new Error('株数または単価が有効な範囲を超えています');
+        }
         const rate = usdJpy > 0 ? usdJpy : DEFAULT_USDJPY_FALLBACK;
-        const nextHeld = [...(portfolio.heldStocks || [])];
-        let nextWatch = [...(portfolio.watchStocks || [])];
-        let boughtName = '';
-        let boughtSymbol = '';
-        let isUS = false;
+        const docRef = doc(db, 'users', user.uid);
+        let finalPortfolio: PortfolioData = portfolio;
+        let finalInvestCash = investCash;
+        let finalHistory: Transaction[] = history;
+        let finalBoughtName = '';
+        let finalCostJpy = 0;
 
-        if (params.targetSheet === 'watch') {
-            const w = nextWatch.find((s) => s.id === params.stockId);
-            if (!w) throw new Error('購入検討銘柄が見つかりません');
-            boughtName = w.name;
-            boughtSymbol = w.symbol;
-            isUS = w.isUS;
-            nextWatch = nextWatch.filter((s) => s.id !== params.stockId);
+        await runTransaction(db, async (tx) => {
+            const snap = await tx.get(docRef);
+            if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+            const data = snap.data();
+            const curPortfolio: PortfolioData = data.portfolio || DEFAULT_PORTFOLIO;
+            const txHeld = [...(curPortfolio.heldStocks || [])];
+            let txWatch = [...(curPortfolio.watchStocks || [])];
+            let txBoughtName = '';
+            let txBoughtSymbol = '';
+            let txIsUS = false;
 
-            const key = canonicalSymbolKey(w.symbol);
-            const existingIdx = nextHeld.findIndex((h) => canonicalSymbolKey(h.symbol) === key);
-            if (existingIdx >= 0) {
-                const ex = nextHeld[existingIdx];
+            if (params.targetSheet === 'watch') {
+                const w = txWatch.find((s) => s.id === params.stockId);
+                if (!w) throw new Error('購入検討銘柄が見つかりません');
+                txBoughtName = w.name;
+                txBoughtSymbol = w.symbol;
+                txIsUS = w.isUS;
+                txWatch = txWatch.filter((s) => s.id !== params.stockId);
+
+                const key = canonicalSymbolKey(w.symbol);
+                const existingIdx = txHeld.findIndex((h) => canonicalSymbolKey(h.symbol) === key);
+                if (existingIdx >= 0) {
+                    const ex = txHeld[existingIdx];
+                    const newShares = ex.shares + params.shares;
+                    const newAvg =
+                        Math.round(((ex.shares * ex.avgPrice + params.shares * params.price) / newShares) * 100) / 100;
+                    txHeld[existingIdx] = {
+                        ...ex,
+                        shares: newShares,
+                        avgPrice: newAvg,
+                        isTarget: true,
+                        strategyFloors: mergeStrategyFloors(ex.strategyFloors, w.strategyFloors),
+                        sector: ex.sector || w.sector,
+                        purchaseDate: ex.purchaseDate || params.purchaseDate,
+                        exitPrice: ex.exitPrice ?? w.exitPrice,
+                        probeLow: ex.probeLow ?? w.probeLow,
+                        probeHigh: ex.probeHigh ?? w.probeHigh,
+                        coreLow: ex.coreLow ?? w.coreLow,
+                        coreHigh: ex.coreHigh ?? w.coreHigh,
+                        memo: ex.memo || w.memo,
+                    };
+                } else {
+                    txHeld.push({
+                        ...w,
+                        id: generateStockId(w.symbol, 'held'),
+                        sheetTarget: 'held',
+                        account: !w.account || w.account === '購入検討中' ? 'NISA成長投資枠' : w.account,
+                        shares: params.shares,
+                        avgPrice: params.price,
+                        isTarget: true,
+                        purchaseDate: params.purchaseDate || normalizePurchaseDate(new Date().toISOString()),
+                    });
+                }
+            } else {
+                const idx = txHeld.findIndex((s) => s.id === params.stockId);
+                if (idx < 0) throw new Error('保有銘柄が見つかりません');
+                const ex = txHeld[idx];
+                txBoughtName = ex.name;
+                txBoughtSymbol = ex.symbol;
+                txIsUS = ex.isUS;
                 const newShares = ex.shares + params.shares;
                 const newAvg =
                     Math.round(((ex.shares * ex.avgPrice + params.shares * params.price) / newShares) * 100) / 100;
-                nextHeld[existingIdx] = {
+                txHeld[idx] = {
                     ...ex,
                     shares: newShares,
                     avgPrice: newAvg,
-                    isTarget: true,
-                    strategyFloors: mergeStrategyFloors(ex.strategyFloors, w.strategyFloors),
-                    sector: ex.sector || w.sector,
-                    purchaseDate: ex.purchaseDate || params.purchaseDate,
-                    exitPrice: ex.exitPrice ?? w.exitPrice,
-                    probeLow: ex.probeLow ?? w.probeLow,
-                    probeHigh: ex.probeHigh ?? w.probeHigh,
-                    coreLow: ex.coreLow ?? w.coreLow,
-                    coreHigh: ex.coreHigh ?? w.coreHigh,
-                    memo: ex.memo || w.memo,
+                    purchaseDate: params.purchaseDate || ex.purchaseDate,
                 };
-            } else {
-                nextHeld.push({
-                    ...w,
-                    id: generateStockId(w.symbol, 'held'),
-                    sheetTarget: 'held',
-                    account: !w.account || w.account === '購入検討中' ? 'NISA成長投資枠' : w.account,
-                    shares: params.shares,
-                    avgPrice: params.price,
-                    isTarget: true,
-                    purchaseDate: params.purchaseDate || normalizePurchaseDate(new Date().toISOString()),
+            }
+
+            const txCostJpy = Math.round(params.shares * params.price * (txIsUS ? rate : 1));
+            if (!Number.isFinite(txCostJpy) || txCostJpy <= 0 || txCostJpy > MAX_MONEY_JPY) {
+                throw new Error('取引合計金額が上限（10億円）を超えています');
+            }
+            let txInvestCash = Number(data.invest_cash_balance ?? data.investment_balance) || 0;
+            const txHistory: Transaction[] = Array.isArray(data.history) ? [...data.history] : [];
+            if (params.deductFromWallet) {
+                txInvestCash -= txCostJpy;
+                txHistory.push({
+                    amount: txCostJpy,
+                    category: '投資',
+                    memo: `[株購入] ${txBoughtName} (${txBoughtSymbol}) ${params.shares}株`,
+                    date: new Date().toISOString(),
+                    type: 'transfer',
+                    stockSymbol: txBoughtSymbol,
                 });
             }
-        } else {
-            const idx = nextHeld.findIndex((s) => s.id === params.stockId);
-            if (idx < 0) throw new Error('保有銘柄が見つかりません');
-            const ex = nextHeld[idx];
-            boughtName = ex.name;
-            boughtSymbol = ex.symbol;
-            isUS = ex.isUS;
-            const newShares = ex.shares + params.shares;
-            const newAvg =
-                Math.round(((ex.shares * ex.avgPrice + params.shares * params.price) / newShares) * 100) / 100;
-            nextHeld[idx] = {
-                ...ex,
-                shares: newShares,
-                avgPrice: newAvg,
-                purchaseDate: params.purchaseDate || ex.purchaseDate,
+
+            const nextPortfolio: PortfolioData = {
+                ...curPortfolio,
+                heldStocks: txHeld,
+                watchStocks: txWatch,
             };
-        }
+            const updatePayload = {
+                portfolio: sanitizeForFirestore(nextPortfolio),
+                invest_cash_balance: txInvestCash,
+                history: sanitizeForFirestore(txHistory),
+            };
+            ensurePayloadWithinLimit(updatePayload);
+            tx.update(docRef, updatePayload);
 
-        const costJpy = Math.round(params.shares * params.price * (isUS ? rate : 1));
-        let nextInvestCash = investCash;
-        const nextHistory = [...history];
-        if (params.deductFromWallet) {
-            nextInvestCash -= costJpy;
-            nextHistory.push({
-                amount: costJpy,
-                category: '投資',
-                memo: `[株購入] ${boughtName} (${boughtSymbol}) ${params.shares}株`,
-                date: new Date().toISOString(),
-                type: 'transfer',
-                stockSymbol: boughtSymbol,
-            });
-        }
-
-        const nextPortfolio: PortfolioData = {
-            ...portfolio,
-            heldStocks: nextHeld,
-            watchStocks: nextWatch,
-        };
-
-        const docRef = doc(db, 'users', user.uid);
-        await updateDoc(docRef, {
-            portfolio: sanitizeForFirestore(nextPortfolio),
-            invest_cash_balance: nextInvestCash,
-            history: sanitizeForFirestore(nextHistory),
+            finalPortfolio = nextPortfolio;
+            finalInvestCash = txInvestCash;
+            finalHistory = txHistory;
+            finalBoughtName = txBoughtName;
+            finalCostJpy = txCostJpy;
         });
 
-        setPortfolio(nextPortfolio);
-        setInvestCash(nextInvestCash);
-        setHistory([...nextHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
-        fetchBatchQuotes(nextPortfolio, false);
+        setPortfolio(finalPortfolio);
+        setInvestCash(finalInvestCash);
+        setHistory([...finalHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
+        fetchBatchQuotes(finalPortfolio, false);
 
         return params.deductFromWallet
-            ? `「${boughtName}」を買った記録をつけました。待機から ¥${costJpy.toLocaleString()} を支払いました`
-            : `「${boughtName}」を保有に追加しました`;
+            ? `「${finalBoughtName}」を買った記録をつけました。待機から ¥${finalCostJpy.toLocaleString()} を支払いました`
+            : `「${finalBoughtName}」を保有に追加しました`;
     };
 
     const handleTradeSell = async (params: {
@@ -1923,59 +2280,92 @@ export default function Home() {
         returnToWallet: boolean;
     }): Promise<string> => {
         if (!user) return '未ログインです';
-        const rate = usdJpy > 0 ? usdJpy : DEFAULT_USDJPY_FALLBACK;
-        const target = (portfolio.heldStocks || []).find((s) => s.id === params.stockId);
-        if (!target) throw new Error('保有銘柄が見つかりません');
-        if (params.shares > target.shares) throw new Error('売却株数が保有株数を超えています');
-
-        const remaining = target.shares - params.shares;
-        const nextHeld =
-            remaining <= 0
-                ? (portfolio.heldStocks || []).filter((s) => s.id !== params.stockId)
-                : (portfolio.heldStocks || []).map((s) =>
-                      s.id === params.stockId ? { ...s, shares: remaining } : s
-                  );
-
-        const fx = target.isUS ? rate : 1;
-        const proceedsJpy = Math.round(params.shares * params.price * fx);
-        const profitJpy = Math.round((params.price - target.avgPrice) * params.shares * fx);
-
-        let nextInvestCash = investCash;
-        const nextHistory = [...history];
-        if (params.returnToWallet) {
-            nextInvestCash += proceedsJpy;
-            nextHistory.push({
-                amount: proceedsJpy,
-                category: '投資回収',
-                memo: `[株売却] ${target.name} (${target.symbol}) ${params.shares}株 (損益 ${
-                    profitJpy >= 0 ? '+' : ''
-                }¥${profitJpy.toLocaleString()})`,
-                date: new Date().toISOString(),
-                type: 'income',
-                stockSymbol: target.symbol,
-            });
+        if (
+            !Number.isFinite(params.shares) ||
+            params.shares <= 0 ||
+            params.shares > MAX_STOCK_SHARES ||
+            !Number.isFinite(params.price) ||
+            params.price <= 0 ||
+            params.price > MAX_STOCK_PRICE
+        ) {
+            throw new Error('株数または単価が有効な範囲を超えています');
         }
-
-        const nextPortfolio: PortfolioData = {
-            ...portfolio,
-            heldStocks: nextHeld,
-        };
-
+        const rate = usdJpy > 0 ? usdJpy : DEFAULT_USDJPY_FALLBACK;
         const docRef = doc(db, 'users', user.uid);
-        await updateDoc(docRef, {
-            portfolio: sanitizeForFirestore(nextPortfolio),
-            invest_cash_balance: nextInvestCash,
-            history: sanitizeForFirestore(nextHistory),
+        let finalPortfolio: PortfolioData = portfolio;
+        let finalInvestCash = investCash;
+        let finalHistory: Transaction[] = history;
+        let finalTargetName = '';
+        let finalProceedsJpy = 0;
+
+        await runTransaction(db, async (tx) => {
+            const snap = await tx.get(docRef);
+            if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+            const data = snap.data();
+            const curPortfolio: PortfolioData = data.portfolio || DEFAULT_PORTFOLIO;
+            const target = (curPortfolio.heldStocks || []).find((s) => s.id === params.stockId);
+            if (!target) throw new Error('保有銘柄が見つかりません');
+            if (params.shares > target.shares) throw new Error('売却株数が保有株数を超えています');
+
+            const remaining = target.shares - params.shares;
+            const nextHeld =
+                remaining <= 0
+                    ? (curPortfolio.heldStocks || []).filter((s) => s.id !== params.stockId)
+                    : (curPortfolio.heldStocks || []).map((s) =>
+                          s.id === params.stockId ? { ...s, shares: remaining } : s
+                      );
+
+            const fx = target.isUS ? rate : 1;
+            const proceedsJpy = Math.round(params.shares * params.price * fx);
+            if (!Number.isFinite(proceedsJpy) || proceedsJpy <= 0 || proceedsJpy > MAX_MONEY_JPY) {
+                throw new Error('取引合計金額が上限（10億円）を超えています');
+            }
+            const profitJpy = Math.round((params.price - target.avgPrice) * params.shares * fx);
+
+            let txInvestCash = Number(data.invest_cash_balance ?? data.investment_balance) || 0;
+            const txHistory: Transaction[] = Array.isArray(data.history) ? [...data.history] : [];
+            if (params.returnToWallet) {
+                txInvestCash += proceedsJpy;
+                txHistory.push({
+                    amount: proceedsJpy,
+                    category: '投資回収',
+                    memo: `[株売却] ${target.name} (${target.symbol}) ${params.shares}株 (損益 ${
+                        profitJpy >= 0 ? '+' : ''
+                    }¥${profitJpy.toLocaleString()})`,
+                    date: new Date().toISOString(),
+                    type: 'income',
+                    stockSymbol: target.symbol,
+                });
+            }
+
+            const nextPortfolio: PortfolioData = {
+                ...curPortfolio,
+                heldStocks: nextHeld,
+            };
+
+            const updatePayload = {
+                portfolio: sanitizeForFirestore(nextPortfolio),
+                invest_cash_balance: txInvestCash,
+                history: sanitizeForFirestore(txHistory),
+            };
+            ensurePayloadWithinLimit(updatePayload);
+            tx.update(docRef, updatePayload);
+
+            finalPortfolio = nextPortfolio;
+            finalInvestCash = txInvestCash;
+            finalHistory = txHistory;
+            finalTargetName = target.name;
+            finalProceedsJpy = proceedsJpy;
         });
 
-        setPortfolio(nextPortfolio);
-        setInvestCash(nextInvestCash);
-        setHistory([...nextHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
-        fetchBatchQuotes(nextPortfolio, false);
+        setPortfolio(finalPortfolio);
+        setInvestCash(finalInvestCash);
+        setHistory([...finalHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
+        fetchBatchQuotes(finalPortfolio, false);
 
         return params.returnToWallet
-            ? `「${target.name}」を売った記録をつけました。¥${proceedsJpy.toLocaleString()} を待機に戻しました`
-            : `「${target.name}」を売った記録をつけました`;
+            ? `「${finalTargetName}」を売った記録をつけました。¥${finalProceedsJpy.toLocaleString()} を待機に戻しました`
+            : `「${finalTargetName}」を売った記録をつけました`;
     };
 
     const handleTradeNew = async (params: {
@@ -1995,6 +2385,16 @@ export default function Home() {
         deductFromWallet: boolean;
     }): Promise<string> => {
         if (!user) return '未ログインです';
+        if (
+            !Number.isFinite(params.shares) ||
+            params.shares <= 0 ||
+            params.shares > MAX_STOCK_SHARES ||
+            !Number.isFinite(params.avgPrice) ||
+            params.avgPrice <= 0 ||
+            params.avgPrice > MAX_STOCK_PRICE
+        ) {
+            throw new Error('株数または取得単価が有効な範囲を超えています');
+        }
         const rate = usdJpy > 0 ? usdJpy : DEFAULT_USDJPY_FALLBACK;
         const newItem: StockItem = {
             id: generateStockId(params.symbol, 'held'),
@@ -2023,36 +2423,62 @@ export default function Home() {
         };
 
         const costJpy = Math.round(params.shares * params.avgPrice * (params.isUS ? rate : 1));
-        let nextInvestCash = investCash;
-        const nextHistory = [...history];
-        if (params.deductFromWallet) {
-            nextInvestCash -= costJpy;
-            nextHistory.push({
-                amount: costJpy,
-                category: '投資',
-                memo: `[株新規] ${params.name} (${params.symbol}) ${params.shares}株`,
-                date: new Date().toISOString(),
-                type: 'transfer',
-                stockSymbol: params.symbol,
-            });
+        if (!Number.isFinite(costJpy) || costJpy <= 0 || costJpy > MAX_MONEY_JPY) {
+            throw new Error('取引合計金額が上限（10億円）を超えています');
         }
 
-        const nextPortfolio: PortfolioData = {
-            ...portfolio,
-            heldStocks: [...(portfolio.heldStocks || []), newItem],
-        };
-
         const docRef = doc(db, 'users', user.uid);
-        await updateDoc(docRef, {
-            portfolio: sanitizeForFirestore(nextPortfolio),
-            invest_cash_balance: nextInvestCash,
-            history: sanitizeForFirestore(nextHistory),
+        let finalPortfolio: PortfolioData = portfolio;
+        let finalInvestCash = investCash;
+        let finalHistory: Transaction[] = history;
+
+        await runTransaction(db, async (tx) => {
+            const snap = await tx.get(docRef);
+            if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+            const data = snap.data();
+            const curPortfolio: PortfolioData = data.portfolio || DEFAULT_PORTFOLIO;
+            const dup = (curPortfolio.heldStocks || []).some(
+                (s) => canonicalSymbolKey(s.symbol) === canonicalSymbolKey(params.symbol)
+            );
+            if (dup) {
+                throw new Error('この銘柄はすでに保有銘柄に登録されています。買い増しは「買った」から記録してください。');
+            }
+
+            let txInvestCash = Number(data.invest_cash_balance ?? data.investment_balance) || 0;
+            const txHistory: Transaction[] = Array.isArray(data.history) ? [...data.history] : [];
+            if (params.deductFromWallet) {
+                txInvestCash -= costJpy;
+                txHistory.push({
+                    amount: costJpy,
+                    category: '投資',
+                    memo: `[株新規] ${params.name} (${params.symbol}) ${params.shares}株`,
+                    date: new Date().toISOString(),
+                    type: 'transfer',
+                    stockSymbol: params.symbol,
+                });
+            }
+
+            const nextPortfolio: PortfolioData = {
+                ...curPortfolio,
+                heldStocks: [...(curPortfolio.heldStocks || []), newItem],
+            };
+            const updatePayload = {
+                portfolio: sanitizeForFirestore(nextPortfolio),
+                invest_cash_balance: txInvestCash,
+                history: sanitizeForFirestore(txHistory),
+            };
+            ensurePayloadWithinLimit(updatePayload);
+            tx.update(docRef, updatePayload);
+
+            finalPortfolio = nextPortfolio;
+            finalInvestCash = txInvestCash;
+            finalHistory = txHistory;
         });
 
-        setPortfolio(nextPortfolio);
-        setInvestCash(nextInvestCash);
-        setHistory([...nextHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
-        fetchBatchQuotes(nextPortfolio, false);
+        setPortfolio(finalPortfolio);
+        setInvestCash(finalInvestCash);
+        setHistory([...finalHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
+        fetchBatchQuotes(finalPortfolio, false);
 
         return `「${params.name}」を保有に追加しました`;
     };
@@ -2066,72 +2492,94 @@ export default function Home() {
         distribution: DividendSettings;
     }): Promise<string> => {
         if (!user) return '未ログインです';
+        if (!Number.isFinite(params.amountJpy) || params.amountJpy <= 0 || params.amountJpy > MAX_MONEY_JPY) {
+            throw new Error('配当金額は1〜10億円の範囲で入力してください');
+        }
         const amt = Math.floor(params.amountJpy);
-        let nextInvestCash = investCash;
-        let nextDefenseFund = defenseFund;
-        let nextTargetItem = targetItem ? { ...targetItem } : null;
-
-        let investPart = amt;
-        let poolPart = 0;
-        let defensePart = 0;
-        let isSplit = false;
-
-        if (params.distribution.mode === 'split') {
-            investPart = Math.floor(amt * (params.distribution.investRatio / 100));
-            const rest = amt - investPart;
-            isSplit = true;
-            nextInvestCash += investPart;
-            if (params.distribution.otherTarget === 'defense') {
-                defensePart = rest;
-                nextDefenseFund += rest;
-            } else {
-                poolPart = rest;
-                if (!nextTargetItem) {
-                    nextTargetItem = { name: 'プール金', targetAmount: 100000, currentAmount: rest };
-                } else {
-                    nextTargetItem.currentAmount += rest;
-                }
-            }
-        } else {
-            nextInvestCash += amt;
-        }
-
-        const recordDate = new Date(params.date);
-        const now = new Date();
-        recordDate.setHours(now.getHours(), now.getMinutes());
-
-        const newRecord: Transaction = {
-            amount: amt,
-            category: '配当金',
-            memo: params.memo,
-            date: recordDate.toISOString(),
-            type: 'income',
-            stockSymbol: params.stockSymbol,
-        };
-        if (isSplit) {
-            newRecord.isSplit = true;
-            newRecord.investAmount = investPart;
-            if (poolPart > 0) newRecord.poolAmount = poolPart;
-            if (defensePart > 0) newRecord.defenseAmount = defensePart;
-        }
-
-        const nextHistory = [...history, newRecord];
-        const updatePayload: Record<string, unknown> = {
-            invest_cash_balance: nextInvestCash,
-            defense_fund_balance: nextDefenseFund,
-            history: sanitizeForFirestore(nextHistory),
-        };
-        if (isSplit && nextTargetItem) {
-            updatePayload['settings.targetItem'] = sanitizeForFirestore(nextTargetItem);
-            setTargetItem(nextTargetItem);
-        }
-
         const docRef = doc(db, 'users', user.uid);
-        await updateDoc(docRef, updatePayload);
+        let finalInvestCash = investCash;
+        let finalDefenseFund = defenseFund;
+        let finalHistory: Transaction[] = history;
+        let updatedTargetUi: TargetItem | null = null;
+        let shouldUpdateTargetUi = false;
 
-        setInvestCash(nextInvestCash);
-        setDefenseFund(nextDefenseFund);
-        setHistory([...nextHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
+        await runTransaction(db, async (tx) => {
+            const snap = await tx.get(docRef);
+            if (!snap.exists()) throw new Error('ユーザーデータが見つかりません');
+            const data = snap.data();
+            let txInvestCash = Number(data.invest_cash_balance ?? data.investment_balance) || 0;
+            let txDefenseFund = Number(data.defense_fund_balance) || 0;
+            let txTargetItem: TargetItem | null = data.settings?.targetItem ? { ...data.settings.targetItem } : null;
+            const txHistory: Transaction[] = Array.isArray(data.history) ? [...data.history] : [];
+
+            let investPart = amt;
+            let poolPart = 0;
+            let defensePart = 0;
+            let isSplit = false;
+
+            if (params.distribution.mode === 'split') {
+                investPart = Math.floor(amt * (params.distribution.investRatio / 100));
+                const rest = amt - investPart;
+                isSplit = true;
+                txInvestCash += investPart;
+                if (params.distribution.otherTarget === 'defense') {
+                    defensePart = rest;
+                    txDefenseFund += rest;
+                } else {
+                    poolPart = rest;
+                    if (!txTargetItem) {
+                        txTargetItem = { name: 'プール金', targetAmount: 100000, currentAmount: rest };
+                    } else {
+                        txTargetItem.currentAmount += rest;
+                    }
+                }
+            } else {
+                txInvestCash += amt;
+            }
+
+            const recordDate = new Date(params.date);
+            const now = new Date();
+            recordDate.setHours(now.getHours(), now.getMinutes());
+
+            const newRecord: Transaction = {
+                amount: amt,
+                category: '配当金',
+                memo: params.memo.trim().slice(0, 200),
+                date: recordDate.toISOString(),
+                type: 'income',
+                stockSymbol: params.stockSymbol,
+            };
+            if (isSplit) {
+                newRecord.isSplit = true;
+                newRecord.investAmount = investPart;
+                if (poolPart > 0) newRecord.poolAmount = poolPart;
+                if (defensePart > 0) newRecord.defenseAmount = defensePart;
+            }
+
+            const nextHistory = [...txHistory, newRecord];
+            const updatePayload: Record<string, unknown> = {
+                invest_cash_balance: txInvestCash,
+                defense_fund_balance: txDefenseFund,
+                history: sanitizeForFirestore(nextHistory),
+            };
+            if (isSplit && txTargetItem) {
+                updatePayload['settings.targetItem'] = sanitizeForFirestore(txTargetItem);
+                updatedTargetUi = txTargetItem;
+                shouldUpdateTargetUi = true;
+            }
+
+            ensurePayloadWithinLimit(updatePayload);
+            tx.update(docRef, updatePayload);
+
+            finalInvestCash = txInvestCash;
+            finalDefenseFund = txDefenseFund;
+            finalHistory = nextHistory;
+        });
+
+        if (shouldUpdateTargetUi) setTargetItem(updatedTargetUi);
+        setInvestCash(finalInvestCash);
+        setDefenseFund(finalDefenseFund);
+        setHistory([...finalHistory].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()));
 
         return `配当金 ¥${amt.toLocaleString()} を記録しました`;
     };
@@ -2147,9 +2595,10 @@ export default function Home() {
             throw new Error('GASのURLと合言葉を設定してください');
         }
 
+        const headers = await getAuthJsonHeaders();
         const res = await fetch('/api/gas-sync', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({
                 webAppUrl: cfg.webAppUrl,
                 passphrase: cfg.passphrase,
@@ -2226,9 +2675,17 @@ export default function Home() {
             throw new Error('GASのURLと合言葉を設定してください');
         }
 
+        if (sheets.includes('held') && (portfolio.heldStocks || []).length === 0) {
+            throw new Error('保有銘柄が0件のため、スプレッドシートのデータ消去を防ぐため送信できません。');
+        }
+        if (sheets.includes('watch') && (portfolio.watchStocks || []).length === 0) {
+            throw new Error('検討銘柄が0件のため、スプレッドシートのデータ消去を防ぐため送信できません。');
+        }
+
+        const headers = await getAuthJsonHeaders();
         const res = await fetch('/api/gas-sync', {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({
                 action: 'write',
                 webAppUrl: cfg.webAppUrl,
@@ -2263,18 +2720,12 @@ export default function Home() {
         };
     };
 
-    const escapeCsvCell = (value: string | number | undefined) => {
-        const str = String(value ?? '');
-        const safeStr = /^[=+\-@\t\r\n]/.test(str) ? `'${str}` : str;
-        return `"${safeStr.replace(/"/g, '""')}"`;
-    };
-
     const downloadCSV = () => {
         const allData = [...history, ...Object.values(archives).flat()];
         allData.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
         let csv = 'Date,Category,Amount,Memo,Type\n';
         allData.forEach((i) => {
-            const dateStr = new Date(i.date).toLocaleDateString();
+            const dateStr = formatCsvDate(i.date);
             csv += `${escapeCsvCell(dateStr)},${escapeCsvCell(i.category)},${escapeCsvCell(i.amount)},${escapeCsvCell(
                 i.memo
             )},${escapeCsvCell(i.type || 'expense')}\n`;
@@ -2447,6 +2898,7 @@ export default function Home() {
                         onChange={setRecoverAmount}
                         submitLabel="待機へ戻す"
                         onSubmit={handleRecover}
+                        isSubmitting={isMutating}
                         onClose={() => setIsRecoverModalOpen(false)}
                     />
                 )}
@@ -2461,6 +2913,7 @@ export default function Home() {
                         placeholder={String(nisaTrustCost)}
                         submitLabel="保存する"
                         onSubmit={handleSaveTrustValue}
+                        isSubmitting={isMutating}
                         onClose={() => setIsTrustModalOpen(false)}
                     />
                 )}
@@ -2474,6 +2927,7 @@ export default function Home() {
                         onChange={setWithdrawAmount}
                         submitLabel="記録する"
                         onSubmit={handlePartialWithdraw}
+                        isSubmitting={isMutating}
                         onClose={() => setIsWithdrawModalOpen(false)}
                     />
                 )}
@@ -2487,6 +2941,7 @@ export default function Home() {
                         isStock={editIndex !== null && Boolean(history[editIndex]?.stockSymbol)}
                         handleUpdateTransaction={handleUpdateTransaction}
                         setIsEditModalOpen={setIsEditModalOpen}
+                        isSubmitting={isMutating}
                         onDelete={() => {
                             if (editIndex !== null) deleteItem(editIndex);
                         }}
@@ -2550,10 +3005,12 @@ export default function Home() {
                         setIsCsvMode={setIsCsvMode}
                         isUnlimitedArchive={isUnlimitedArchive}
                         setIsUnlimitedArchive={setIsUnlimitedArchive}
+                        onUnlockUnlimited={handleUnlockUnlimited}
                         secretCode={secretCode}
                         setSecretCode={setSecretCode}
                         downloadCSV={downloadCSV}
                         handleUpdateSettings={handleUpdateSettings}
+                        isSubmitting={isMutating}
                         setIsSettingMode={setIsSettingMode}
                         setTacticsGuideType={setTacticsGuideType}
                         userName={user.displayName?.split(' ')[0] ?? ''}
@@ -2678,6 +3135,7 @@ export default function Home() {
                                     hasPool: targetItem !== null,
                                 })}
                                 onSubmit={handlePayment}
+                                isSubmitting={isMutating}
                                 onTradeStock={selectedWallet === 'invest' ? openStockTrade : undefined}
                                 onOpenGuide={
                                     isTactics && selectedWallet !== 'invest'

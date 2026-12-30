@@ -10,6 +10,7 @@ import {
     ThemeOption,
 } from '../types';
 import { categoryLabel } from '@/lib/wallets';
+import { getAuthJsonHeaders } from '@/lib/clientAuth';
 import { BUTTON_MAIN, BUTTON_SUB, Field, INPUT, Segmented, SplitSlider, Switch, TEXT_BUTTON } from './ui';
 
 export type ResetValuesState = {
@@ -63,10 +64,12 @@ type SettingsModalProps = {
     setIsCsvMode: (val: boolean) => void;
     isUnlimitedArchive: boolean;
     setIsUnlimitedArchive: (val: boolean) => void;
+    onUnlockUnlimited: (unlockProof: string) => Promise<void>;
     secretCode: string;
     setSecretCode: (val: string) => void;
     downloadCSV: () => void;
     handleUpdateSettings: () => void;
+    isSubmitting?: boolean;
     setIsSettingMode: (val: boolean) => void;
     setTacticsGuideType: (val: 'uncontrol' | 'control' | 'defense' | 'all' | null) => void;
     userName: string;
@@ -75,6 +78,10 @@ type SettingsModalProps = {
 };
 
 const MAX_AMOUNT = 1000000000;
+const MAX_SUBSCRIPTIONS = 50;
+
+const clampInt = (raw: string, min: number, max = MAX_AMOUNT) =>
+    Math.max(min, Math.min(max, Math.floor(Number(raw) || 0)));
 
 const SUBSCRIPTION_CATEGORIES = [
     '食費',
@@ -133,12 +140,16 @@ const BalanceRow = ({
     label,
     value,
     placeholder,
+    min = -MAX_AMOUNT,
+    max = MAX_AMOUNT,
     onChange,
 }: {
     mark: string;
     label: string;
     value: number | string;
     placeholder?: string;
+    min?: number;
+    max?: number;
     onChange: (raw: string) => void;
 }) => (
     <label className="flex items-center gap-2.5 text-[15px]">
@@ -147,6 +158,9 @@ const BalanceRow = ({
         <input
             type="number"
             inputMode="numeric"
+            min={min}
+            max={max}
+            step={1}
             placeholder={placeholder}
             className="h-12 w-36 shrink-0 rounded-xl bg-field px-3 text-right text-base font-bold"
             value={value}
@@ -155,7 +169,13 @@ const BalanceRow = ({
     </label>
 );
 
-const SubscriptionForm = ({ onAdd }: { onAdd: (subscription: Subscription) => void }) => {
+const SubscriptionForm = ({
+    currentCount,
+    onAdd,
+}: {
+    currentCount: number;
+    onAdd: (subscription: Subscription) => void;
+}) => {
     const [name, setName] = useState('');
     const [amount, setAmount] = useState('');
     const [payDay, setPayDay] = useState('');
@@ -163,11 +183,14 @@ const SubscriptionForm = ({ onAdd }: { onAdd: (subscription: Subscription) => vo
     const [error, setError] = useState('');
 
     const add = () => {
+        if (currentCount >= MAX_SUBSCRIPTIONS) {
+            return setError(`固定費は最大${MAX_SUBSCRIPTIONS}件まで登録できます`);
+        }
         const parsedAmount = Number(amount);
         const parsedDay = Number(payDay);
         if (!name.trim()) return setError('名前を入れてください');
         if (!Number.isFinite(parsedAmount) || parsedAmount < 1 || parsedAmount > 100000000) {
-            return setError('金額は1円以上で入れてください');
+            return setError('金額は1円〜1億円で入れてください');
         }
         if (payDay.trim() !== '' && (!Number.isFinite(parsedDay) || parsedDay < 1 || parsedDay > 31)) {
             return setError('支払日は1〜31で入れてください');
@@ -204,6 +227,8 @@ const SubscriptionForm = ({ onAdd }: { onAdd: (subscription: Subscription) => vo
                         type="number"
                         inputMode="numeric"
                         min={1}
+                        max={100000000}
+                        step={1}
                         className={INPUT}
                         value={amount}
                         onChange={(e) => setAmount(e.target.value)}
@@ -285,11 +310,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
         isCsvMode,
         setIsCsvMode,
         isUnlimitedArchive,
-        setIsUnlimitedArchive,
+        onUnlockUnlimited,
         secretCode,
         setSecretCode,
         downloadCSV,
         handleUpdateSettings,
+        isSubmitting = false,
         setIsSettingMode,
         setTacticsGuideType,
         userName,
@@ -298,6 +324,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
     } = props;
 
     const [movedNotice, setMovedNotice] = useState<string>('');
+    const [isVerifyingCode, setIsVerifyingCode] = useState(false);
     const normalizedSurplus: 'defense' | 'invest' | 'target' =
         surplusAction === 'save' ? 'invest' : surplusAction;
 
@@ -318,23 +345,28 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
     };
 
     const handleVerifyCode = async () => {
+        if (isVerifyingCode || !secretCode.trim()) return;
+        setIsVerifyingCode(true);
         try {
+            const headers = await getAuthJsonHeaders();
             const res = await fetch('/api/verify-code', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers,
                 body: JSON.stringify({ code: secretCode }),
             });
             const data = await res.json();
-            if (res.ok && data.ok) {
-                setIsUnlimitedArchive(true);
+            if (res.ok && data.ok && typeof data.unlockProof === 'string') {
+                await onUnlockUnlimited(data.unlockProof);
                 setSecretCode('');
-                alert('保存期間が無制限になりました。\n「保存する」を押すと決まります。');
+                alert('保存期間が無制限になりました。');
             } else {
                 alert(data.message || 'コードが違います');
                 setSecretCode('');
             }
         } catch {
             alert('認証の確認に失敗しました');
+        } finally {
+            setIsVerifyingCode(false);
         }
     };
 
@@ -634,7 +666,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
                                         </li>
                                     ))}
                                 </ul>
-                                <SubscriptionForm onAdd={(added) => setSubscriptions([...subscriptions, added])} />
+                                <SubscriptionForm
+                                    currentCount={subscriptions.length}
+                                    onAdd={(added) => setSubscriptions([...subscriptions, added])}
+                                />
                             </div>
                         </Section>
                     </>
@@ -645,38 +680,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
                         mark="bg-life-strong"
                         label={isTactics ? 'アンコントロール' : '生活費'}
                         value={tempResetValues.living}
-                        onChange={(raw) => setReset({ living: Math.floor(Number(raw) || 0) })}
+                        onChange={(raw) => setReset({ living: clampInt(raw, -MAX_AMOUNT, MAX_AMOUNT) })}
                     />
                     <BalanceRow
                         mark="bg-free-strong"
                         label={isTactics ? 'コントロール' : '特別費'}
                         value={tempResetValues.special}
-                        onChange={(raw) => setReset({ special: Math.floor(Number(raw) || 0) })}
+                        onChange={(raw) => setReset({ special: clampInt(raw, -MAX_AMOUNT, MAX_AMOUNT) })}
                     />
                     <BalanceRow
                         mark="bg-invest-strong"
                         label="投資の待機"
                         value={tempResetValues.investCash}
-                        onChange={(raw) => setReset({ investCash: Math.floor(Number(raw) || 0) })}
+                        onChange={(raw) => setReset({ investCash: clampInt(raw, -MAX_AMOUNT, MAX_AMOUNT) })}
                     />
                     <BalanceRow
                         mark="bg-invest-strong"
                         label="投資信託の元本"
+                        min={0}
                         value={tempResetValues.nisaTrustCost}
-                        onChange={(raw) => setReset({ nisaTrustCost: Math.max(0, Math.floor(Number(raw) || 0)) })}
+                        onChange={(raw) => setReset({ nisaTrustCost: clampInt(raw, 0, MAX_AMOUNT) })}
                     />
                     <BalanceRow
                         mark="bg-invest-strong"
                         label="投資信託の評価額"
+                        min={0}
                         placeholder="元本と同じ"
                         value={tempResetValues.nisaTrustValueInput}
-                        onChange={(nisaTrustValueInput) => setReset({ nisaTrustValueInput })}
+                        onChange={(nisaTrustValueInput) => {
+                            if (nisaTrustValueInput.trim() === '') {
+                                setReset({ nisaTrustValueInput: '' });
+                                return;
+                            }
+                            const n = Number(nisaTrustValueInput);
+                            if (Number.isFinite(n)) {
+                                setReset({ nisaTrustValueInput: String(Math.max(0, Math.min(MAX_AMOUNT, Math.floor(n)))) });
+                            }
+                        }}
                     />
                     <BalanceRow
                         mark="bg-reserve dark:bg-reserve-fill"
                         label="備え"
+                        min={0}
                         value={tempResetValues.defenseFund}
-                        onChange={(raw) => setReset({ defenseFund: Math.floor(Number(raw) || 0) })}
+                        onChange={(raw) => setReset({ defenseFund: clampInt(raw, 0, MAX_AMOUNT) })}
                     />
                     {targetItem && targetItem.currentAmount > 0 && (
                         <button type="button" onClick={handleMovePoolToDefense} className={`${BUTTON_SUB} w-full`}>
@@ -725,18 +772,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
                                     <input
                                         type="password"
                                         aria-label="無制限にするための認証コード"
-                                        placeholder="認証コード（4桁）"
-                                        maxLength={4}
+                                        placeholder="認証コード"
+                                        maxLength={64}
                                         className={INPUT}
                                         value={secretCode}
                                         onChange={(e) => setSecretCode(e.target.value)}
                                     />
                                     <button
                                         type="button"
+                                        disabled={isVerifyingCode || !secretCode.trim()}
                                         onClick={handleVerifyCode}
-                                        className={`${BUTTON_SUB} shrink-0`}
+                                        className={`${BUTTON_SUB} shrink-0 disabled:opacity-50`}
                                     >
-                                        無制限にする
+                                        {isVerifyingCode ? '確認中' : '無制限にする'}
                                     </button>
                                 </div>
                             )}
@@ -760,10 +808,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = (props) => {
             <div className="fixed inset-x-0 bottom-0 z-40 border-t border-line bg-background px-4 pt-2.5 pb-[max(10px,env(safe-area-inset-bottom))]">
                 <button
                     type="button"
+                    disabled={isSubmitting}
                     onClick={handleUpdateSettings}
-                    className={`${BUTTON_MAIN} mx-auto block w-full max-w-xl`}
+                    className={`${BUTTON_MAIN} mx-auto block w-full max-w-xl disabled:opacity-50`}
                 >
-                    保存する
+                    {isSubmitting ? '保存しています' : '保存する'}
                 </button>
             </div>
         </div>

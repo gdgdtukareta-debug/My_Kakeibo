@@ -180,8 +180,11 @@ export function describeInputDate(value: string, today: Date): string {
 
 export function describeRecordDay(iso: string): string {
     const date = new Date(iso);
+    if (Number.isNaN(date.getTime())) return '—';
     return `${date.getDate()} ${WEEKDAYS[date.getDay()]}`;
 }
+
+export const MAX_RESERVE_AMOUNT = 1_000_000_000;
 
 export type ReserveMove = {
     mode: 'deposit' | 'withdraw';
@@ -196,7 +199,16 @@ export function applyReserveMove(
     move: ReserveMove,
     current: { reserve: number; investCash: number }
 ): { reserve: number; investCash: number } {
-    if (move.mode === 'withdraw') return { ...current, reserve: current.reserve - move.amount };
+    if (!Number.isFinite(move.amount) || move.amount <= 0 || move.amount > MAX_RESERVE_AMOUNT) {
+        return { ...current };
+    }
+    if (move.mode === 'withdraw') {
+        if (move.amount > current.reserve) return { ...current };
+        return { ...current, reserve: current.reserve - move.amount };
+    }
+    if (move.source === 'investCash' && move.amount > current.investCash) {
+        return { ...current };
+    }
     return {
         reserve: current.reserve + move.amount,
         investCash: move.source === 'investCash' ? current.investCash - move.amount : current.investCash,
@@ -209,6 +221,12 @@ export function previewReserveMove(
     current: { reserve: number; investCash: number; monthlyExpense: number }
 ): { canSubmit: boolean; message: string } {
     if (!Number.isFinite(move.amount) || move.amount <= 0) return { canSubmit: false, message: '' };
+    if (move.amount > MAX_RESERVE_AMOUNT || !Number.isFinite(current.reserve + move.amount)) {
+        return {
+            canSubmit: false,
+            message: `一度に入力できる上限（${formatYen(MAX_RESERVE_AMOUNT)}）を超えています`,
+        };
+    }
     if (move.mode === 'withdraw' && move.amount > current.reserve) {
         return { canSubmit: false, message: `備えの残高を超えています。${formatYen(current.reserve)}以下にしてください` };
     }
