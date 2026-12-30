@@ -1,5 +1,5 @@
 import React from 'react';
-import { WalletId, categoryLabel, describeInputDate } from '@/lib/wallets';
+import { WalletId, categoryHint, categoryLabel, describeInputDate } from '@/lib/wallets';
 import { WALLET_STYLES } from './walletStyles';
 
 type RecordFormProps = {
@@ -17,7 +17,11 @@ type RecordFormProps = {
     onSubmit: () => void;
     /** Tactics Mode のときだけ、選んだ領域の説明を開けるようにする */
     onOpenGuide?: () => void;
+    /** 投資の財布のときだけ渡す。株は銘柄と株数が要るため、専用の入力画面を開く */
+    onTradeStock?: (mode: 'buy' | 'sell') => void;
 };
+
+const TRADE_BUTTON = 'h-11 rounded-full border border-foreground px-4 text-[15px] font-bold whitespace-nowrap';
 
 export const RecordForm: React.FC<RecordFormProps> = ({
     wallet,
@@ -33,11 +37,32 @@ export const RecordForm: React.FC<RecordFormProps> = ({
     actionLabel,
     onSubmit,
     onOpenGuide,
+    onTradeStock,
 }) => {
     const style = WALLET_STYLES[wallet];
+    const hint = categoryHint(category);
 
     return (
         <section aria-label="記録する" className="pt-1">
+            {onTradeStock && (
+                <>
+                    <div className="mb-5 flex items-center justify-between gap-2 pt-2">
+                        <div>
+                            <h2 className="text-base font-bold">株の売買</h2>
+                            <p className="text-[13px] text-sub">銘柄と株数で記録</p>
+                        </div>
+                        <div className="flex gap-2">
+                            <button type="button" onClick={() => onTradeStock('buy')} className={TRADE_BUTTON}>
+                                買った
+                            </button>
+                            <button type="button" onClick={() => onTradeStock('sell')} className={TRADE_BUTTON}>
+                                売った
+                            </button>
+                        </div>
+                    </div>
+                    <h2 className="text-base font-bold">投資信託・入金など</h2>
+                </>
+            )}
             <div className={`flex items-center gap-1.5 border-b-2 ${style.line}`}>
                 <label htmlFor="record-amount" className="text-2xl font-bold">
                     ¥
@@ -101,6 +126,8 @@ export const RecordForm: React.FC<RecordFormProps> = ({
                     </button>
                 )}
             </div>
+
+            {hint && <p className="pt-2.5 text-[13px] text-sub">{hint}</p>}
 
             <input
                 type="text"

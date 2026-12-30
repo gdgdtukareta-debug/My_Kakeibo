@@ -26,18 +26,19 @@ export const RecentRecords: React.FC<RecentRecordsProps> = ({ history, onEdit })
                     const day = describeRecordDay(item.date);
                     const isSameDay = index > 0 && describeRecordDay(items[index - 1].date) === day;
                     const amount = `${isIncoming(item) ? '+' : ''}${item.amount.toLocaleString('ja-JP')}`;
+                    const label = categoryLabel(item.category, Boolean(item.stockSymbol));
                     const note = item.memo || (item.type === 'transfer' ? '振替' : '');
                     return (
                         <li key={index}>
                             <button
                                 type="button"
                                 onClick={() => onEdit(index)}
-                                aria-label={`${day} ${categoryLabel(item.category)} ${note} ${amount}円を編集`}
+                                aria-label={`${day} ${label} ${note} ${amount}円を編集`}
                                 className="-mx-2 grid min-h-[46px] w-[calc(100%+16px)] grid-cols-[44px_10px_auto_minmax(0,1fr)_auto] items-center gap-2 rounded-xl px-2 text-left hover:bg-field"
                             >
                                 <span className="text-[13px] text-sub">{isSameDay ? '' : day}</span>
                                 <span className={`h-2.5 w-2.5 rounded-full ${PLACE_MARKS[placeOfCategory(item.category)]}`} />
-                                <span className="text-[15px]">{categoryLabel(item.category)}</span>
+                                <span className="text-[15px]">{label}</span>
                                 <span className="truncate text-[13px] text-sub">{note}</span>
                                 <span className="text-base font-bold">{amount}</span>
                             </button>

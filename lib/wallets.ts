@@ -33,14 +33,43 @@ export function placeOfCategory(category: string): MoneyPlace {
 // 保存データのカテゴリ名は変えず、画面に出す名前だけを読み替える
 const CATEGORY_LABELS: Record<string, string> = {
     プール金利用: '取り置きを使う',
-    積立取崩: '積立から補充',
-    投資回収: '投信を回収',
+    // 特別費の残高を増やすカテゴリ。投資の待機に入る「臨時収入」とは別に保存される
+    積立取崩: '臨時収入',
+    投資: '投信を買う',
+    投資回収: '投信を売る',
+    貯金: '待機から出す',
     生活防衛へ: '備えに入れる',
     生活防衛利用: '備えを使う',
 };
 
-export function categoryLabel(category: string): string {
-    return CATEGORY_LABELS[category] ?? category;
+// 株と投資信託は同じカテゴリ名で保存され、株の記録だけが銘柄コードを持つ
+const STOCK_LABELS: Record<string, string> = {
+    投資: '株を買う',
+    投資回収: '株を売る',
+};
+
+export function categoryLabel(category: string, isStock = false): string {
+    return (isStock ? STOCK_LABELS[category] : undefined) ?? CATEGORY_LABELS[category] ?? category;
+}
+
+/** 財布を選ばずにカテゴリを並べる場所用。同じ名前の臨時収入を、行き先で見分ける */
+export function categoryOptionLabel(category: string, isStock = false): string {
+    if (category === '積立取崩') return '臨時収入（特別費へ）';
+    if (category === '臨時収入') return '臨時収入（投資へ）';
+    return categoryLabel(category, isStock);
+}
+
+const CATEGORY_HINTS: Record<string, string> = {
+    プール金利用: '取り置きだけが減り、特別費の残高は減りません。',
+    積立取崩: '特別費の残高が増えます。投資に回すときは、投資の「臨時収入」で記録します。',
+    投資: '待機が減り、投資信託が同じ額だけ増えます。',
+    投資回収: '投資信託が減り、待機が同じ額だけ増えます。',
+    貯金: '待機のお金を、預金など3つの財布の外へ出します。',
+};
+
+/** 名前だけでは、どのお金が動くか分かりにくいカテゴリの説明 */
+export function categoryHint(category: string): string | undefined {
+    return CATEGORY_HINTS[category];
 }
 
 /** 記録画面で財布ごとに選べるカテゴリ。備えの出し入れは資産画面だけで行う */
@@ -55,7 +84,7 @@ export function walletCategories(wallet: WalletId, options: { isTactics: boolean
             '積立取崩',
         ];
     }
-    return ['投資', '配当金', '臨時収入', '貯金', '投資回収'];
+    return ['投資', '投資回収', '配当金', '臨時収入', '貯金'];
 }
 
 export type RecordRouting = {
@@ -76,11 +105,11 @@ export function recordActionLabel(category: string, routing: RecordRouting): str
         case '積立取崩':
             return '特別費に入れる';
         case '投資':
-            return '待機から投資信託へ移す';
+            return '投資信託を買った記録をつける';
         case '投資回収':
-            return '投資信託から待機へ戻す';
+            return '投資信託を売った記録をつける';
         case '貯金':
-            return '待機から記録する';
+            return '待機から出す';
         case '配当金':
             if (routing.dividendSettings.mode !== 'split') return '待機に入れる';
             return routing.dividendSettings.otherTarget === 'defense'
