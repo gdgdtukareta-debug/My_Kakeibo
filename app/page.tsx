@@ -22,12 +22,12 @@ import {
     WalletId,
     applyReserveMove,
     formatYen,
-    placeOfCategory,
     previewReserveMove,
     recordActionLabel,
     reserveMonths,
     toDateInputValue,
     walletCategories,
+    walletForSelection,
     walletLevel,
 } from '@/lib/wallets';
 import { getSystemDark, readStoredTheme, storeTheme, subscribeSystemDark } from '@/lib/theme';
@@ -299,6 +299,7 @@ export default function Home() {
     const [expense, setExpense] = useState('');
     const [memo, setMemo] = useState('');
     const [category, setCategory] = useState('食費');
+    const [pickedWallet, setPickedWallet] = useState<WalletId>('life');
     // 財布を切り替えて戻ったとき、前に選んでいたカテゴリに戻す
     const [lastCategories, setLastCategories] = useState<Partial<Record<WalletId, string>>>({});
     const [inputDate, setInputDate] = useState('');
@@ -2302,18 +2303,18 @@ export default function Home() {
         .reduce((sum, item) => sum + item.amount, 0);
 
     const isTactics = isTacticsMode && appMode === 'technical';
-    const selectedPlace = placeOfCategory(category);
-    const selectedWallet: WalletId = selectedPlace === 'reserve' ? 'life' : selectedPlace;
     const categoriesOf = (wallet: WalletId) =>
         walletCategories(wallet, { isTactics, hasPool: targetItem !== null });
-    const selectCategory = (cat: string) => {
+    const selectedWallet = walletForSelection(pickedWallet, categoriesOf(pickedWallet), category);
+    const selectCategory = (cat: string, wallet: WalletId = selectedWallet) => {
+        setPickedWallet(wallet);
         setCategory(cat);
-        setLastCategories((prev) => ({ ...prev, [placeOfCategory(cat)]: cat }));
+        setLastCategories((prev) => ({ ...prev, [wallet]: cat }));
     };
     const selectWallet = (wallet: WalletId) => {
         const options = categoriesOf(wallet);
         const last = lastCategories[wallet];
-        selectCategory(last && options.includes(last) ? last : options[0]);
+        selectCategory(last && options.includes(last) ? last : options[0], wallet);
     };
     const walletSummaries: WalletSummary[] = [
         {
@@ -2481,7 +2482,8 @@ export default function Home() {
                     <EditTransactionModal
                         editForm={editForm}
                         setEditForm={setEditForm}
-                        currentCategories={currentCategories}
+                        // 積立取崩は新しく選べない。過去の記録を直すときだけ、編集画面が選択肢に足す
+                        currentCategories={currentCategories.filter((c) => c !== '積立取崩')}
                         isStock={editIndex !== null && Boolean(history[editIndex]?.stockSymbol)}
                         handleUpdateTransaction={handleUpdateTransaction}
                         setIsEditModalOpen={setIsEditModalOpen}
@@ -2662,7 +2664,7 @@ export default function Home() {
                                 wallet={selectedWallet}
                                 categories={categoriesOf(selectedWallet)}
                                 category={category}
-                                onSelectCategory={selectCategory}
+                                onSelectCategory={(cat) => selectCategory(cat)}
                                 amount={expense}
                                 onChangeAmount={setExpense}
                                 date={inputDate}

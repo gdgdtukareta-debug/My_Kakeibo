@@ -33,8 +33,8 @@ export function placeOfCategory(category: string): MoneyPlace {
 // 保存データのカテゴリ名は変えず、画面に出す名前だけを読み替える
 const CATEGORY_LABELS: Record<string, string> = {
     プール金利用: '取り置きを使う',
-    // 特別費の残高を増やすカテゴリ。投資の待機に入る「臨時収入」とは別に保存される
-    積立取崩: '臨時収入',
+    // 新しくは選べない。過去の記録を表示・編集するために残す
+    積立取崩: '特別費に足す',
     投資: '投信を買う',
     投資回収: '投信を売る',
     貯金: '待機から出す',
@@ -52,16 +52,8 @@ export function categoryLabel(category: string, isStock = false): string {
     return (isStock ? STOCK_LABELS[category] : undefined) ?? CATEGORY_LABELS[category] ?? category;
 }
 
-/** 財布を選ばずにカテゴリを並べる場所用。同じ名前の臨時収入を、行き先で見分ける */
-export function categoryOptionLabel(category: string, isStock = false): string {
-    if (category === '積立取崩') return '臨時収入（特別費へ）';
-    if (category === '臨時収入') return '臨時収入（投資へ）';
-    return categoryLabel(category, isStock);
-}
-
 const CATEGORY_HINTS: Record<string, string> = {
     プール金利用: '取り置きだけが減り、特別費の残高は減りません。',
-    積立取崩: '特別費の残高が増えます。投資に回すときは、投資の「臨時収入」で記録します。',
     投資: '待機が減り、投資信託が同じ額だけ増えます。',
     投資回収: '投資信託が減り、待機が同じ額だけ増えます。',
     貯金: '待機のお金を、預金など3つの財布の外へ出します。',
@@ -72,7 +64,10 @@ export function categoryHint(category: string): string | undefined {
     return CATEGORY_HINTS[category];
 }
 
-/** 記録画面で財布ごとに選べるカテゴリ。備えの出し入れは資産画面だけで行う */
+/**
+ * 記録画面で財布ごとに選べるカテゴリ。備えの出し入れは資産画面だけで行う。
+ * 臨時収入は特別費と投資の両方に出し、どちらから記録しても設定どおりの行き先に入る
+ */
 export function walletCategories(wallet: WalletId, options: { isTactics: boolean; hasPool: boolean }): string[] {
     if (wallet === 'life') {
         return options.isTactics ? ['アンコントロール'] : ['食費', '日用品', '趣味', '仕事', 'その他'];
@@ -81,10 +76,17 @@ export function walletCategories(wallet: WalletId, options: { isTactics: boolean
         return [
             options.isTactics ? 'コントロール' : '特別支出',
             ...(options.hasPool ? ['プール金利用'] : []),
-            '積立取崩',
+            '臨時収入',
         ];
     }
     return ['投資', '投資回収', '配当金', '臨時収入', '貯金'];
+}
+
+/** 選択中として見せる財布。モードの切り替えなどでカテゴリだけ変わったときは、カテゴリの財布に合わせる */
+export function walletForSelection(picked: WalletId, pickedCategories: string[], category: string): WalletId {
+    if (pickedCategories.includes(category)) return picked;
+    const place = placeOfCategory(category);
+    return place === 'reserve' ? 'life' : place;
 }
 
 export type RecordRouting = {
@@ -102,8 +104,6 @@ export function recordActionLabel(category: string, routing: RecordRouting): str
             return '特別費から記録する';
         case 'プール金利用':
             return '取り置きから記録する';
-        case '積立取崩':
-            return '特別費に入れる';
         case '投資':
             return '投資信託を買った記録をつける';
         case '投資回収':
